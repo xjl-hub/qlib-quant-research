@@ -1,0 +1,52 @@
+[build-system]
+requires = ["setuptools>=77.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "qlib-quant-research"
+version = "0.1.0"
+description = "基于 Qlib 的 A 股多因子量化研究项目"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "XIAOJIE LIU" },
+]
+dependencies = [
+    # Qlib官方CI兼容性约束
+    "mlflow>=3.12,<3.13",
+    "filelock>=3.16,<3.30",
+    "lxml<6.1.3",
+    # 最小验证链路依赖
+    "pyqlib==0.9.7",
+    "numpy>=2.5,<3",
+    "pandas>=2.3,<3",
+    "pyarrow>=23",
+    "lightgbm>=4.7",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.6",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["research*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
