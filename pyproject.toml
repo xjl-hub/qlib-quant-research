@@ -37,7 +37,7 @@ package-dir = { "" = "src" }
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["research*"]
+include = ["quantlab*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
