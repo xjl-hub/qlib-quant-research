@@ -10,8 +10,11 @@ from .converter import from_qlib_symbol
 from .reader import RawReader
 
 
-def return_label(period=1, lag=1, price="$close"):
-    """Return between trading sessions t+lag and t+lag+period."""
+def return_label(period=1, lag=1, price="open"):
+    """Open-to-open (default) or close-to-close return from t+lag to t+lag+period."""
+    if price not in ("open", "close", "$open", "$close"):
+        raise ValueError("price must be 'open' or 'close'")
+    price = "$" + price.removeprefix("$")
     if type(period) is not int or period <= 0 or type(lag) is not int or lag < 0:
         raise ValueError("Expected period > 0 and lag >= 0 in sessions")
     entry = f"Ref({price}, {-lag})" if lag else price
