@@ -7,7 +7,7 @@ import pyarrow.dataset as ds
 class RawReader:
     """Read Hive-partitioned Parquet without changing source values."""
 
-    def __init__(self, root="data/raw"):
+    def __init__(self, root: str | Path = "data/raw"):
         self.root = Path(root)
 
     def _read(self, name, start, end, columns, **filters):
