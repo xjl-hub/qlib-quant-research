@@ -1,0 +1,56 @@
+experiment: {name: csi500_lightgbm, seed: 42}
+training: {mode: expanding, step: 20}
+label: {price: open, lag: 1, period: 5}
+
+task:
+  model:
+    class: LGBModel
+    module_path: qlib.contrib.model.gbdt
+    kwargs: {loss: mse, learning_rate: 0.05, num_leaves: 31, max_depth: 6,
+             min_data_in_leaf: 200, num_boost_round: 500, early_stopping_rounds: 50,
+             num_threads: 4, verbosity: -1}
+  dataset:
+    class: DatasetH
+    module_path: qlib.data.dataset
+    kwargs:
+      # RollingGen shifts train and valid, and splits the full test interval.
+      segments:
+        train: ["2020-01-02", "2023-12-29"]
+        valid: ["2024-01-02", "2024-12-31"]
+        test: ["2025-01-02", "2025-12-31"]
+      handler:
+        class: FactorDataHandler
+        module_path: quantlab.data
+        kwargs:
+          instruments: csi500
+          raw_dir: data/raw
+          factors: all
+          infer_processors:
+            - {class: InfToNaN, module_path: quantlab.data.processor}
+            - {class: MADWinsorize, module_path: quantlab.data.processor}
+            - {class: CSMedianFill, module_path: quantlab.data.processor}
+            - {class: CSZScoreNorm, module_path: qlib.data.dataset.processor, kwargs: {fields_group: feature}}
+            - {class: Fillna, module_path: qlib.data.dataset.processor, kwargs: {fields_group: feature}}
+  record:
+    - {class: SignalRecord, module_path: qlib.workflow.record_temp}
+
+portfolio_analysis:
+  strategy:
+    class: TopKStrategy
+    module_path: quantlab.strategies
+    kwargs: {signal: <PRED>, topk: 50, rebalance_freq: 5, risk_degree: 0.95}
+  backtest:
+    start_time: "2025-01-03"
+    end_time: "2025-12-31"
+    account: 10000000
+    benchmark: SH000905
+    exchange_kwargs:
+      start_time: "2025-01-02"
+      deal_price: open
+      trade_unit: null
+      open_cost: 0.0003
+      close_cost: 0.0008
+      min_cost: 5
+      limit_threshold:
+        - "($paused > 0) | ($open != $open) | ($open <= 0) | ($open >= $high_limit)"
+        - "($paused > 0) | ($open != $open) | ($open <= 0) | ($open <= $low_limit)"
