@@ -13,17 +13,13 @@ from quantlab.factors.metrics import calc_all_ic
 class ICIRWeightModel(Model):
     """Use training ICIR signs unless constrained. Conflicting factors receive zero weight.
 
-    The caller must purge overlapping labels before fitting. Lookback counts distinct
-    training dates and does not schedule refits.
+    Use all learning samples in the caller-purged training segment.
     """
 
-    def __init__(self, method: str = "rank_ic", lookback: int | None = None, directions: dict[str, int] | None = None):
+    def __init__(self, method: str = "rank_ic", directions: dict[str, int] | None = None):
         if method not in ("ic", "rank_ic"):
             raise ValueError("method must be ic or rank_ic")
-        if lookback is not None and (type(lookback) is not int or lookback < 1):
-            raise ValueError("lookback must be a positive integer or None")
         self.method = method
-        self.lookback = lookback
         self.directions = directions
 
     def fit(self, dataset: DatasetH, reweighter: Reweighter | None = None):
@@ -35,9 +31,6 @@ class ICIRWeightModel(Model):
             raise ValueError("Expected training features and one label") from exc
         if train.empty or "label" not in train or train["label"].shape[1] != 1:
             raise ValueError("Expected nonempty training data with one label")
-        if self.lookback is not None:
-            dates = train.index.get_level_values("datetime")
-            train = train.loc[dates.isin(dates.unique().sort_values()[-self.lookback :])]
         x = train["feature"]
         if x.columns.empty or not x.columns.is_unique:
             raise ValueError("Expected unique, nonempty factor columns")
