@@ -1,13 +1,14 @@
 experiment: {name: csi500_gru, seed: 42}
-training: {mode: expanding, step: 20}
+training: {mode: expanding, step: 60}
 label: {price: open, lag: 1, period: 5}
 
 task:
   model:
     class: GRU
     module_path: qlib.contrib.model.pytorch_gru_ts
-    kwargs: {d_feat: 42, hidden_size: 64, num_layers: 2, dropout: 0.1,
-             n_epochs: 3, lr: 0.001, batch_size: 512, early_stop: 5, loss: mse, GPU: -1, n_jobs: 0}
+    kwargs: {d_feat: 42, hidden_size: 42, num_layers: 2, dropout: 0.0,
+             n_epochs: 30, lr: 0.001, batch_size: 2500, early_stop: 5,
+             loss: mse, optimizer: adam, GPU: -1, n_jobs: 0}
   dataset:
     class: TSDatasetH
     module_path: qlib.data.dataset
@@ -15,9 +16,9 @@ task:
       step_len: 20
       # RollingGen shifts train and valid, and splits the full test interval.
       segments:
-        train: ["2020-01-02", "2023-12-29"]
-        valid: ["2024-01-02", "2024-12-31"]
-        test: ["2025-01-02", "2025-12-31"]
+        train: ["2019-01-01", "2023-09-30"]
+        valid: ["2023-10-01", "2024-09-30"]
+        test: ["2024-10-01", "2026-12-17"]
       handler:
         class: FactorDataHandler
         module_path: quantlab.data
@@ -40,14 +41,14 @@ portfolio_analysis:
     module_path: quantlab.strategies
     kwargs: {signal: <PRED>, topk: 50, rebalance_freq: 5, risk_degree: 0.95}
   backtest:
-    start_time: "2025-01-03"
-    end_time: "2025-12-31"
+    start_time: "2024-10-01"
+    end_time: "2026-12-17"
     account: 10000000
     benchmark: SH000905
     exchange_kwargs:
-      start_time: "2025-01-02"
+      start_time: "2024-10-01"
       deal_price: open
-      trade_unit: null
+      trade_unit: 100
       open_cost: 0.0003
       close_cost: 0.0008
       min_cost: 5
