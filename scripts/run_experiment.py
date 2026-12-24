@@ -23,8 +23,7 @@ from qlib.model.trainer import TrainerR
 from qlib.workflow import R
 from qlib.workflow.record_temp import PortAnaRecord, SigAnaRecord
 
-from quantlab.data import return_label
-from quantlab.data.loader import _sample
+from quantlab.utils import build_sample_index, return_label
 from quantlab.workflow import generate_rolling_tasks, merge_rolling_predictions
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -137,12 +136,12 @@ def run_experiment(config, provider, *, skip_backtest=False):
         windows.append(dict(recorder_id=rec.id, segments=bounds))
         preds[i] = rec.load_object("pred.pkl").sort_index()
         labels[i] = rec.load_object("label.pkl").sort_index()
-        expected = _sample(ds["handler"]["kwargs"]["instruments"], *bounds["test"])
+        expected = build_sample_index(ds["handler"]["kwargs"]["instruments"], *bounds["test"])
         if not preds[i].index.equals(expected) or not labels[i].index.equals(expected):
             raise ValueError(f"Unexpected prediction or label coverage in window {i}")
     # 5. 以完整测试区间为预期样本，严格拼接各窗口预测与标签。
     settings = config["task"]["dataset"]["kwargs"]
-    expected = _sample(settings["handler"]["kwargs"]["instruments"], *settings["segments"]["test"])
+    expected = build_sample_index(settings["handler"]["kwargs"]["instruments"], *settings["segments"]["test"])
     pred = merge_rolling_predictions(preds, expected_index=expected)
     label = pd.concat(labels.values()).sort_index()
     # 6. 固定模式复用训练记录；滚动模式新建汇总记录保存合并结果。

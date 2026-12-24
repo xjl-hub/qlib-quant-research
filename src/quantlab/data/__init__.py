@@ -1,6 +1,8 @@
+from quantlab.utils import purge_segments, return_label
+
 from .builder import QlibDataBuilder
-from .handler import FactorDataHandler, purge_segments
-from .loader import ExposureDataLoader, FactorDataLoader, return_label
+from .handler import FactorDataHandler
+from .loader import ExposureDataLoader, FactorDataLoader
 from .reader import RawReader
 
 __all__ = [

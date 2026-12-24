@@ -6,19 +6,9 @@ from qlib.data import D
 from qlib.data.data import ExpressionD
 from qlib.data.dataset.loader import DataLoader, QlibDataLoader
 
-from .converter import from_qlib_symbol
+from quantlab.utils import build_sample_index, from_qlib_symbol
+
 from .reader import RawReader
-
-
-def return_label(period=1, lag=1, price="open"):
-    """Open-to-open (default) or close-to-close return from t+lag to t+lag+period."""
-    if price not in ("open", "close", "$open", "$close"):
-        raise ValueError("price must be 'open' or 'close'")
-    price = "$" + price.removeprefix("$")
-    if type(period) is not int or period <= 0 or type(lag) is not int or lag < 0:
-        raise ValueError("Expected period > 0 and lag >= 0 in sessions")
-    entry = f"Ref({price}, {-lag})" if lag else price
-    return f"Ref({price}, {-lag - period}) / {entry} - 1"
 
 
 def _names(reader, table, field, requested):
@@ -32,34 +22,6 @@ def _names(reader, table, field, requested):
     if unknown or not names or len(set(names)) != len(names):
         raise ValueError(f"Unknown, empty or repeated {table}: {unknown or names}")
     return names
-
-
-def _sample(instruments, start, end):
-    days = pd.DatetimeIndex(D.calendar(start_time=start, end_time=end))
-    if days.empty:
-        raise ValueError("No trading dates in range")
-    market = "all" if instruments is None else instruments
-    if isinstance(market, str):
-        market = D.instruments(market)
-    if isinstance(market, dict):
-        try:
-            spans = D.list_instruments(market, start_time=days[0], end_time=days[-1], as_list=False)
-        except (KeyError, FileNotFoundError) as exc:
-            raise ValueError(f"Invalid universe {market}") from exc
-        pieces = []
-        for symbol, ranges in spans.items():
-            for a, b in ranges:
-                dates = days[days.slice_indexer(a, b)]
-                if len(dates):
-                    pieces.append(pd.MultiIndex.from_product([dates, [symbol]]))
-        if not pieces:
-            raise ValueError("No active stocks")
-        index = pieces[0].append(pieces[1:]).sort_values()
-    else:
-        index = pd.MultiIndex.from_product([days, sorted(market)])
-    if not len(index) or not index.is_unique:
-        raise ValueError("Empty or duplicate sample")
-    return index.set_names(["datetime", "instrument"])
 
 
 def _panel(reader, index, names, group, lag=0):
@@ -105,7 +67,7 @@ class FactorDataLoader(DataLoader):
         self.factor_lag = factor_lag
 
     def load(self, instruments=None, start_time=None, end_time=None):
-        index = _sample(instruments, start_time, end_time)
+        index = build_sample_index(instruments, start_time, end_time)
         blocks = []
         if self.expressions:
             for expr in self.expressions.values():
@@ -132,7 +94,7 @@ class ExposureDataLoader(DataLoader):
             raise ValueError("Specify industry or style_factors")
 
     def load(self, instruments=None, start_time=None, end_time=None):
-        index = _sample(instruments, start_time, end_time)
+        index = build_sample_index(instruments, start_time, end_time)
         parts = []
         if self.industry:
             parts.append(_panel(self.reader, index, [self.industry], "industry"))

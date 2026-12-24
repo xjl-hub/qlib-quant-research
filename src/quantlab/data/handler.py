@@ -1,40 +1,12 @@
 """Assemble Qlib loaders, inference and learning views."""
 
 import pandas as pd
-from qlib.data import D
 from qlib.data.dataset.handler import DataHandlerLP
 from qlib.data.dataset.loader import NestedDataLoader, QlibDataLoader
 from qlib.data.dataset.processor import DropnaLabel
 
 from .loader import ExposureDataLoader, FactorDataLoader
 from .processor import DropAuxiliary, Neutralize
-
-
-def purge_segments(segments, horizon):
-    """Trim only earlier segments whose label exit would overlap the next segment."""
-    if type(horizon) is not int or horizon < 0:
-        raise ValueError("Invalid horizon")
-    days = pd.DatetimeIndex(D.calendar())
-    bounds = sorted((pd.Timestamp(a), pd.Timestamp(b), k) for k, (a, b) in segments.items())
-    result = {}
-    for i, (a, b, key) in enumerate(bounds):
-        if pd.isna(a) or pd.isna(b) or b < a:
-            raise ValueError(f"Invalid segment: {key}")
-        start = days.searchsorted(a)
-        stop = days.searchsorted(b, side="right")
-        if i + 1 < len(bounds):
-            next_start = days.searchsorted(bounds[i + 1][0])
-            if stop > next_start:
-                raise ValueError("Overlapping segments")
-            limit = next_start - horizon
-            if stop > limit:
-                stop = limit
-                if stop > start:
-                    b = days[stop - 1]
-        if stop <= start:
-            raise ValueError(f"Empty segment: {key}")
-        result[key] = (a, b)
-    return result
 
 
 class FactorDataHandler(DataHandlerLP):

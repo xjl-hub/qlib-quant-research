@@ -5,13 +5,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from quantlab.utils import from_qlib_symbol, to_qlib_symbol
+
 from .converter import (
     convert_calendar,
     convert_features,
     convert_index_weights,
     convert_instruments,
-    from_qlib_symbol,
-    to_qlib_symbol,
 )
 from .reader import RawReader
 

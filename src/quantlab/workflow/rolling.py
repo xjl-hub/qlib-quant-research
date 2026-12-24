@@ -8,7 +8,7 @@ from qlib.data import D
 from qlib.model.ens.ensemble import RollingEnsemble
 from qlib.workflow.task.gen import RollingGen
 
-from quantlab.data import purge_segments
+from quantlab.utils import purge_segments
 
 
 def generate_rolling_tasks(task: dict, *, step: int = 20, mode: str = "expanding", horizon: int = 6) -> list[dict]:
