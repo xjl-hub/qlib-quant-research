@@ -11,13 +11,21 @@ from qlib.workflow.task.gen import RollingGen
 from quantlab.utils import purge_segments
 
 
-def generate_rolling_tasks(task: dict, *, step: int = 20, mode: str = "expanding", horizon: int = 6) -> list[dict]:
-    """Shift unpurged segments first. Fixed experiments share the same final preparation."""
+def _history_start(calendar, train_start, step_len):
+    pos = calendar.get_loc(train_start) - step_len + 1
+    if pos < 0:
+        raise ValueError("Insufficient trading history for step_len")
+    return calendar[pos]
+
+
+def generate_rolling_segments(
+    segments: dict, *, step: int = 20, mode: str = "expanding", horizon: int = 6, step_len: int = 1
+) -> tuple[list[dict], pd.Timestamp, pd.Timestamp]:
+    """Return purged windows and the inclusive shared handler range, including sequence history."""
+    if type(step_len) is not int or step_len < 1:
+        raise ValueError("step_len must be a positive integer")
     modes = {"expanding": RollingGen.ROLL_EX, "sliding": RollingGen.ROLL_SD}
-    # 深拷贝，避免修改调用方传入的原始任务配置。
-    task = deepcopy(task)
-    ds = task["dataset"]["kwargs"]
-    segments = ds["segments"]
+    segments = deepcopy(segments)
     calendar = pd.DatetimeIndex(D.calendar())
 
     # 把每个区间的起止日期对齐到数据源日历上的真实交易日。
@@ -34,6 +42,7 @@ def generate_rolling_tasks(task: dict, *, step: int = 20, mode: str = "expanding
     first, last = segments["test"]
     expected = calendar[calendar.slice_indexer(first, last)]
 
+    task = {"dataset": {"kwargs": {"segments": segments}}}
     if mode == "fixed":
         # 固定实验只训练一次，直接预测整个测试区间。
         tasks = [task]
@@ -46,6 +55,7 @@ def generate_rolling_tasks(task: dict, *, step: int = 20, mode: str = "expanding
         segments["test"] = first, expected[min(step, len(expected)) - 1]
         tasks = [task, *islice(generator.gen_following_tasks(task, last), (len(expected) - 1) // step)]
 
+    windows = []
     for i, window in enumerate(tasks):
         kwargs = window["dataset"]["kwargs"]
         bounds = kwargs["segments"]
@@ -55,11 +65,30 @@ def generate_rolling_tasks(task: dict, *, step: int = 20, mode: str = "expanding
             raise ValueError("Unexpected rolling boundary")
         bounds["test"] = (dates[0], dates[-1])
         # 按 horizon 裁剪前序区间尾部，保证标签退场不会跨越到下一个窗口。
-        bounds = kwargs["segments"] = purge_segments(bounds, horizon)
-        # 从训练起点向前回看，重算 handler 的特征历史起点与数据终点。
+        windows.append(purge_segments(bounds, horizon))
+
+    if windows[-1]["test"][1] != last:
+        raise ValueError("Incomplete rolling calendar")
+    start = _history_start(calendar, windows[0]["train"][0], step_len)
+    return windows, start, last
+
+
+def generate_rolling_tasks(task: dict, *, step: int = 20, mode: str = "expanding", horizon: int = 6) -> list[dict]:
+    """Attach each window to a separate Qlib task with window-specific handler and fit dates."""
+    ds = task["dataset"]["kwargs"]
+    step_len = ds.get("step_len", 1)
+    windows, _, _ = generate_rolling_segments(
+        ds["segments"], step=step, mode=mode, horizon=horizon, step_len=step_len
+    )
+    calendar = pd.DatetimeIndex(D.calendar())
+    tasks = []
+    for bounds in windows:
+        window = deepcopy(task)
+        kwargs = window["dataset"]["kwargs"]
+        kwargs["segments"] = bounds
         handler = kwargs["handler"]["kwargs"]
-        history = calendar.get_loc(bounds["train"][0]) - kwargs.get("step_len", 1) + 1
-        handler.update(start_time=calendar[max(0, history)], end_time=dates[-1])
+        start = _history_start(calendar, bounds["train"][0], step_len)
+        handler.update(start_time=start, end_time=bounds["test"][1])
         # 让处理器仅在当前窗口的训练区间内拟合。
         for key in ("infer_processors", "learn_processors"):
             for processor in handler.get(key, []):
@@ -67,9 +96,7 @@ def generate_rolling_tasks(task: dict, *, step: int = 20, mode: str = "expanding
                 if "fit_start_time" in params or "fit_end_time" in params:
                     params.update(fit_start_time=bounds["train"][0], fit_end_time=bounds["train"][1])
 
-    # 校验生成结果覆盖了完整的测试区间。
-    if tasks[-1]["dataset"]["kwargs"]["segments"]["test"][1] != last:
-        raise ValueError("Incomplete rolling calendar")
+        tasks.append(window)
     return tasks
 
 
