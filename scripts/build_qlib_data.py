@@ -8,7 +8,9 @@ def main():
     p = argparse.ArgumentParser(description="Build local Qlib data from Parquet")
     p.add_argument("--raw-dir", default="data/raw")
     p.add_argument("--output-dir", default="data/qlib")
-    p.add_argument("--target", choices=["all", "calendar", "stocks", "indices", "instruments"], default="all")
+    p.add_argument(
+        "--target", choices=["all", "calendar", "stocks", "indices", "instruments", "weights"], default="all"
+    )
     p.add_argument("--adjust-type", choices=["pre", "post"], default="pre")
     p.add_argument("--symbols", nargs="+")
     p.add_argument("--indices", nargs="+")
@@ -30,6 +32,8 @@ def main():
             b.build_index_features(a.indices, **when)
         case "instruments":
             b.build_instruments(a.symbols, a.indices, **when)
+        case "weights":
+            b.build_index_weights(a.indices, symbols=a.symbols, **when)
     if a.verify:
         b.verify()
 

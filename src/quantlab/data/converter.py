@@ -49,3 +49,28 @@ def convert_features(df, calendar, fields):
     start = positions.min()
     aligned = df.set_index("datetime").reindex(calendar[start : positions.max() + 1])
     return {f: np.r_[start, aligned[f].to_numpy()].astype("<f4") for f in fields}
+
+
+def convert_index_weights(df, calendar):
+    """Convert one complete index snapshot history to daily decimal weights."""
+    if df.empty or df.symbol.isna().any():
+        raise ValueError("Expected nonempty, unique index membership keys")
+    if "index_symbol" in df and df.index_symbol.nunique() != 1:
+        raise ValueError("Expected one index")
+    rows = calendar.get_indexer(df.datetime)
+    if (rows < 0).any():
+        raise ValueError("Off-calendar index weights")
+    if (df.update_date > df.datetime).any():
+        raise ValueError("Future index update")
+    weight = df.weight.astype(float)
+    if ((weight < 0) | (weight > 100)).any():
+        raise ValueError("Invalid percentage weight")
+    # Fill only absent members. Existing rows with unknown weights stay NaN.
+    values = (weight / 100).where(df.update_date.notna()).astype("float32")
+    cols, symbols = pd.factorize(df.symbol)
+    if pd.Index(rows * len(symbols) + cols).has_duplicates:
+        raise ValueError("Duplicate index membership keys")
+    panel = np.zeros((len(calendar), len(symbols)), dtype="<f4")
+    panel[~calendar.isin(df.datetime)] = np.nan
+    panel[rows, cols] = values.to_numpy()
+    return pd.DataFrame(panel, index=calendar, columns=symbols.map(to_qlib_symbol))

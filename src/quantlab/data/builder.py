@@ -5,7 +5,14 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .converter import convert_calendar, convert_features, convert_instruments, from_qlib_symbol, to_qlib_symbol
+from .converter import (
+    convert_calendar,
+    convert_features,
+    convert_index_weights,
+    convert_instruments,
+    from_qlib_symbol,
+    to_qlib_symbol,
+)
 from .reader import RawReader
 
 INDICES = {"000300.XSHG": "csi300", "000905.XSHG": "csi500", "000852.XSHG": "csi1000", "000985.XSHG": "csi_all"}
@@ -152,12 +159,66 @@ class QlibDataBuilder:
                 raise ValueError(f"Incomplete index {code}")
             self._write(code, df, days)
 
+    def build_index_weights(self, index_symbols=None, start_time=None, end_time=None, *, symbols=None):
+        """Write per-stock index weights against the existing calendar and stock universe."""
+        days, period = self._range(start_time, end_time)
+        path = self.output_dir / "instruments/all.txt"
+        if not path.exists():
+            raise ValueError("Build instruments before weights")
+        scope = self._scope()
+        if symbols is not None:
+            self._selection(stocks=symbols)
+        allowed = scope.get("indices") or list(INDICES)
+        codes = [index_symbols] if isinstance(index_symbols, str) else index_symbols
+        codes = allowed if codes is None else codes
+        if not codes or set(codes) - set(allowed):
+            raise ValueError("Unknown or out-of-scope index")
+        bounds = pd.read_csv(path, sep="\t", names=["stock", "start", "end"], parse_dates=["start", "end"])
+        for code in codes:
+            raw = self.reader.read_index_components(
+                [code], columns=["datetime", "symbol", "weight", "update_date"], **period
+            )
+            daily = raw.groupby("datetime")
+            totals = daily.weight.sum()
+            logging.info("%s: %d days, percentage totals %.3f to %.3f", code, len(totals), totals.min(), totals.max())
+            unusual = (totals.sub(100).abs() > 0.5) | (daily.update_date.nunique() > 1)
+            if unusual.any() or len(totals) != len(days) or raw.isna().any().any():
+                logging.warning(
+                    "%s: %d mixed or off-total dates, %d absent dates, %d incomplete rows",
+                    code,
+                    unusual.sum(),
+                    len(days) - len(totals),
+                    raw.isna().any(axis=1).sum(),
+                )
+            panel = convert_index_weights(raw, days)
+            default = np.where(days.isin(totals.index), 0, np.nan).astype("<f4")
+            filename = f"{INDICES[code]}_weight.day.bin"
+            spans = bounds.set_index("stock")
+            # Membership can outlive or lack a price series. Preserve source weights.
+            if scope.get("stocks") is None:
+                extra = panel.columns.difference(spans.index)
+                for stock in extra:
+                    dates = raw.loc[raw.symbol == from_qlib_symbol(stock), "datetime"]
+                    spans.loc[stock] = [dates.min(), dates.max()]
+                    logging.warning("%s: %s has weights but no stock price history", code, stock)
+            for stock, start, end in spans.itertuples():
+                from_qlib_symbol(stock)
+                lo, hi = days.get_loc(start), days.get_loc(end)
+                values = panel[stock].to_numpy() if stock in panel else default
+                folder = self.output_dir / "features" / stock.lower()
+                folder.mkdir(parents=True, exist_ok=True)
+                np.r_[lo, values[lo : hi + 1]].astype("<f4").tofile(folder / filename)
+            self._scope(**{INDICES[code] + "_weight": True})
+            logging.info("Wrote %s for %d stocks", filename, len(spans))
+            del panel, daily, raw
+
     def build(self, adjust_type="pre", symbols=None, index_symbols=None, start_time=None, end_time=None):
         period = dict(start_time=start_time, end_time=end_time)
         self.build_calendar(**period)
         self.build_instruments(symbols, index_symbols, **period)
         self.build_stock_features(adjust_type, symbols, **period)
         self.build_index_features(index_symbols, **period)
+        self.build_index_weights(index_symbols)
 
     def verify(self):
         import qlib
@@ -218,4 +279,23 @@ class QlibDataBuilder:
                 expr, [close.shift(), close.rolling(5, min_periods=1).mean(), close / close.shift() - 1], strict=True
             ):
                 np.testing.assert_allclose(got[key], expected.reindex(days), rtol=1e-5, atol=1e-6, err_msg=code + key)
+        for code in indices:
+            field = INDICES[code] + "_weight"
+            if not scope.get(field):
+                continue
+            for day in days[[0, len(days) // 2, -1]]:
+                universe = members("all", start_time=day, end_time=day)
+                raw = self.reader.read_index_components([code], start_time=day, end_time=day)
+                expected = (raw.weight / 100).where(raw.update_date.notna())
+                expected.index = raw.symbol.map(to_qlib_symbol)
+                expected = expected.reindex(universe, fill_value=0 if len(raw) else np.nan)
+                sample = list(
+                    dict.fromkeys([*expected.dropna().nlargest(5).index, *universe[:: max(1, len(universe) // 10)]])
+                )
+                if not sample:
+                    continue
+                got = D.features(sample, ["$" + field], start_time=day, end_time=day)
+                actual = got.iloc[:, 0].droplevel("datetime").reindex(sample)
+                np.testing.assert_allclose(actual, expected.loc[sample], rtol=1e-6, err_msg=f"{field} {day}")
+            logging.info("Verified %s via D.features", field)
         logging.info("Verified %d price series, %d stocks, %d days", len(codes), len(stocks), len(days))
