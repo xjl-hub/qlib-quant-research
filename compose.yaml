@@ -1,0 +1,22 @@
+# Build the shared image with docker compose build.
+x-common: &common
+  image: qlib-research:local
+  init: true
+
+services:
+  research:
+    <<: *common
+    build: .
+    volumes:
+      - ./configs:/workspace/qlib-quant-research/configs:ro
+      - ./data/raw:/workspace/qlib-quant-research/data/raw:ro
+      - ./data/qlib:/workspace/qlib-quant-research/data/qlib:ro
+      - ./mlruns-docker:/workspace/qlib-quant-research/mlruns
+
+  prepare:
+    <<: *common
+    profiles: ["prepare"]
+    volumes:
+      - ./data/raw:/workspace/qlib-quant-research/data/raw:ro
+      - ./data/qlib:/workspace/qlib-quant-research/data/qlib
+    command: ["python", "scripts/build_qlib_data.py", "--verify"]
