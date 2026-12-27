@@ -6,7 +6,7 @@ task:
   model:
     class: ICIRWeightModel
     module_path: quantlab.models
-    kwargs: {method: rank_ic}
+    kwargs: {method: rank_ic, n_jobs: 4}
   dataset:
     class: DatasetH
     module_path: qlib.data.dataset
