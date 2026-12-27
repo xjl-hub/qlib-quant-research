@@ -7,7 +7,7 @@ from qlib.data.dataset.handler import DataHandlerLP
 from qlib.data.dataset.weight import Reweighter
 from qlib.model.base import Model
 
-from quantlab.factors.metrics import calc_all_ic
+from quantlab.factors.metrics import calc_ic
 
 
 class ICIRWeightModel(Model):
@@ -41,9 +41,16 @@ class ICIRWeightModel(Model):
         if unknown:
             raise ValueError(f"Unknown factors: {sorted(unknown)}")
         fixed = pd.Series(directions, dtype=float).reindex(x.columns)
-        result = calc_all_ic(dict(x.items()), train["label"].iloc[:, 0], n_jobs=1)
-        key = "ric" if self.method == "rank_ic" else "ic"
-        ic = pd.DataFrame({name: result[name][key] for name in x}).replace([np.inf, -np.inf], np.nan)
+        label = train["label"].iloc[:, 0]
+        # 截面不足两个取值的日期相关系数无定义，先剔除，避免 scipy 对常数输入告警。
+        varied = x.groupby(level="datetime").transform("nunique").gt(1)
+        varied &= label.groupby(level="datetime").transform("nunique").gt(1).to_numpy()[:, None]
+        key = 1 if self.method == "rank_ic" else 0
+        ics = {}
+        for name in x.columns:
+            panel = x.loc[varied[name], name]
+            ics[name] = calc_ic(panel, label.loc[panel.index])[key] if len(panel) else pd.Series(dtype=float)
+        ic = pd.DataFrame(ics).replace([np.inf, -np.inf], np.nan)
         std = ic.std(ddof=1)
         ratio = ic.mean().div(std.where(std.gt(0) & ic.nunique().gt(1)))
         direction = fixed.fillna(np.sign(ratio)).fillna(0).astype(int)
