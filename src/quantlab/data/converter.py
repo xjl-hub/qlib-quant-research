@@ -1,10 +1,15 @@
+"""raw 表 → 存储形态的纯变换：不读写磁盘，也不依赖 Qlib。"""
+
 import numpy as np
 import pandas as pd
 
 from quantlab.utils import to_qlib_symbol
 
+from .schema import ADJUSTED_FACTOR, BIN_DTYPE, QUOTE_BINS, QUOTE_FIELDS
+
 
 def convert_calendar(df):
+    """Trading dates of a calendar table as a sorted, unique DatetimeIndex."""
     days = pd.DatetimeIndex(df.datetime)
     if days.empty or days.has_duplicates or days.hasnans or not days.equals(days.normalize()):
         raise ValueError("Expected unique trading dates")
@@ -12,6 +17,7 @@ def convert_calendar(df):
 
 
 def convert_instruments(df, calendar):
+    """Index membership rows to (instrument, start, end) spans."""
     positions = calendar.get_indexer(df.datetime)
     if (positions < 0).any() or df.symbol.isna().any():
         raise ValueError("Invalid membership key")
@@ -26,14 +32,35 @@ def convert_instruments(df, calendar):
     return pd.DataFrame(rows, columns=["instrument", "start", "end"])
 
 
-def convert_features(df, calendar, fields):
-    dates = pd.DatetimeIndex(df.datetime)
+def raw_quote_columns(adjust_type):
+    """Raw columns to read for one instrument's quotes."""
+    extra = ("factor",) if adjust_type == "none" else ()
+    return ("datetime", *QUOTE_FIELDS.values(), *extra)
+
+
+def convert_quotes(raw, adjust_type):
+    """Map raw quotes to the stored field names and append the factor column."""
+    quotes = raw[["datetime", *QUOTE_FIELDS.values()]].rename(
+        columns={source: name for name, source in QUOTE_FIELDS.items()}
+    )
+    if adjust_type == "none":
+        if "factor" not in raw:
+            raise ValueError("Unadjusted quotes require a factor column")
+        quotes["factor"] = raw["factor"].astype("float32")
+    else:
+        quotes["factor"] = ADJUSTED_FACTOR
+    return quotes
+
+
+def align_quotes(quotes, calendar):
+    """Align stored quote fields to the calendar range, returning the start index and values per field."""
+    dates = pd.DatetimeIndex(quotes.datetime)
     positions = calendar.get_indexer(dates)
     if dates.empty or dates.has_duplicates or (positions < 0).any():
         raise ValueError("Missing, duplicate or off-calendar price key")
     start = positions.min()
-    aligned = df.set_index("datetime").reindex(calendar[start : positions.max() + 1])
-    return {f: np.r_[start, aligned[f].to_numpy()].astype("<f4") for f in fields}
+    aligned = quotes.set_index("datetime").reindex(calendar[start : positions.max() + 1])
+    return int(start), {field: aligned[field].to_numpy() for field in QUOTE_BINS}
 
 
 def convert_index_weights(df, calendar):
@@ -55,7 +82,7 @@ def convert_index_weights(df, calendar):
     cols, symbols = pd.factorize(df.symbol)
     if pd.Index(rows * len(symbols) + cols).has_duplicates:
         raise ValueError("Duplicate index membership keys")
-    panel = np.zeros((len(calendar), len(symbols)), dtype="<f4")
+    panel = np.zeros((len(calendar), len(symbols)), dtype=BIN_DTYPE)
     panel[~calendar.isin(df.datetime)] = np.nan
     panel[rows, cols] = values.to_numpy()
     return pd.DataFrame(panel, index=calendar, columns=symbols.map(to_qlib_symbol))
