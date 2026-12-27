@@ -4,19 +4,24 @@ import warnings
 
 import numpy as np
 import pandas as pd
-from qlib.data.dataset.processor import Processor
+from qlib.data.dataset.processor import Processor, get_group_columns
 
 
 class InfToNaN(Processor):
+    """将 inf/-inf 替换为 NaN。"""
+
     def __init__(self, fields_group="feature"):
         self.fields_group = fields_group
 
     def __call__(self, df):
-        df[self.fields_group] = df[self.fields_group].replace([np.inf, -np.inf], np.nan)
+        cols = get_group_columns(df, self.fields_group)
+        df[cols] = df[cols].replace([np.inf, -np.inf], np.nan)
         return df
 
 
 class MADWinsorize(Processor):
+    """按交易日横截面做 MAD 缩尾去极值，n 为 MAD 倍数。"""
+
     def __init__(self, fields_group="feature", n=3):
         if not np.isfinite(n) or n <= 0:
             raise ValueError("Expected positive MAD multiplier")
@@ -24,26 +29,28 @@ class MADWinsorize(Processor):
         self.n = n
 
     def __call__(self, df):
-        x = df[self.fields_group].astype("float64")
-        center = x.groupby(level="datetime").transform("median")
-        mad = (x - center).abs().groupby(level="datetime").transform("median")
+        cols = get_group_columns(df, self.fields_group)
+        center = df[cols].groupby(level="datetime").transform("median")
+        mad = (df[cols] - center).abs().groupby(level="datetime").transform("median")
         width = mad.where(mad > 0) * (self.n * 1.4826)
-        df[self.fields_group] = x.clip(center - width, center + width).astype("float32")
+        df[cols] = df[cols].clip(center - width, center + width)
         return df
 
 
 class CSMedianFill(Processor):
+    """按交易日横截面用中位数填充缺失值。"""
+
     def __init__(self, fields_group="feature"):
         self.fields_group = fields_group
 
     def __call__(self, df):
-        x = df[self.fields_group]
-        df[self.fields_group] = x.fillna(x.groupby(level="datetime").transform("median"))
+        cols = get_group_columns(df, self.fields_group)
+        df[cols] = df[cols].fillna(df[cols].groupby(level="datetime").transform("median"))
         return df
 
 
 class Neutralize(Processor):
-    """Daily equal-weight regressions; solve together for identical observation masks."""
+    """按交易日横截面回归中性化（行业哑变量 + 风格因子），输出残差。"""
 
     def __init__(self, fields_group="feature", industry=None, style_factors=None):
         self.fields_group = fields_group
@@ -53,7 +60,8 @@ class Neutralize(Processor):
             raise ValueError("Specify at least one control")
 
     def __call__(self, df):
-        factors = df[self.fields_group]
+        group_cols = get_group_columns(df, self.fields_group)
+        factors = df[group_cols]
         result = np.full(factors.shape, np.nan, dtype=np.float32)
         styles = df["style"][self.style_factors] if self.style_factors else None
         codes = df["industry", self.industry] if self.industry else None
@@ -89,11 +97,13 @@ class Neutralize(Processor):
             warnings.warn(
                 f"Insufficient observations or rank in {skipped} regression groups", RuntimeWarning, stacklevel=2
             )
-        df[self.fields_group] = pd.DataFrame(result, index=df.index, columns=factors.columns)
+        df[group_cols] = pd.DataFrame(result, index=df.index, columns=factors.columns)
         return df
 
 
 class DropAuxiliary(Processor):
+    """删除辅助列组（默认 industry、style），只保留因子与标签。"""
+
     def __init__(self, groups=("industry", "style")):
         self.groups = tuple(groups)
 

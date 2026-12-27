@@ -27,9 +27,9 @@ task:
           raw_dir: data/raw
           factors: all
           infer_processors:
-            - {class: InfToNaN, module_path: quantlab.data.processor}
-            - {class: MADWinsorize, module_path: quantlab.data.processor}
-            - {class: CSMedianFill, module_path: quantlab.data.processor}
+            - {class: InfToNaN, module_path: quantlab.data.processor, kwargs: {fields_group: feature}}
+            - {class: MADWinsorize, module_path: quantlab.data.processor, kwargs: {fields_group: feature}}
+            - {class: CSMedianFill, module_path: quantlab.data.processor, kwargs: {fields_group: feature}}
             - {class: CSZScoreNorm, module_path: qlib.data.dataset.processor, kwargs: {fields_group: feature}}
             - {class: Fillna, module_path: qlib.data.dataset.processor, kwargs: {fields_group: feature}}
           learn_processors:
