@@ -39,8 +39,8 @@ python -m pip install -e .
 | `factors/` | 按因子名和年份分区的因子值 |
 | `industries/` | 行业分类 |
 | `style_factor_exp/` | 风格因子暴露 |
-| `style_factor_returns/` | 风格与行业因子的收益率 |
-| `style_factor_cov/` | 风格与行业因子的因子协方差矩阵 |
+| `style_factor_returns/` | 风格与行业因子收益率 |
+| `style_factor_cov/` | 风格与行业因子协方差矩阵 |
 | `specific_returns/` | 股票特质收益率 |
 
 首次使用时运行以下命令，构建并校验 `data/qlib/` 行情库。已有完整行情库时跳过此步，训练仍需保留 `data/raw/factors/`。
