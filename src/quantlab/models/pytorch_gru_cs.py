@@ -80,8 +80,11 @@ class CSGRU(GRU):
         history = {} if evals_result is None else evals_result
         history.update(train=[], valid=[])
         best = -np.inf
+        self.logger.info("training...")
         for epoch in range(self.n_epochs):
+            self.logger.info("Epoch %d training...", epoch)
             train = self._epoch(*splits[0], training=True)
+            self.logger.info("Epoch %d evaluating...", epoch)
             valid = self._epoch(*splits[1], training=False)
             history["train"].append(train)
             history["valid"].append(valid)
@@ -90,7 +93,9 @@ class CSGRU(GRU):
                 best, best_epoch = valid, epoch
                 state = deepcopy(self.GRU_model.state_dict())
             elif epoch - best_epoch >= self.early_stop:
+                self.logger.info("early stop")
                 break
+        self.logger.info("best score: %.6lf @ %d", best, best_epoch)
         self.GRU_model.load_state_dict(state)
         if save_path is not None:
             torch.save(state, save_path)
