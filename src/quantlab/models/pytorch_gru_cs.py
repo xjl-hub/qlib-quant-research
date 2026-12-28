@@ -31,21 +31,33 @@ class CSGRU(GRU):
         return self.criterion(pred, label)
 
     def _epoch(self, sampler, groups, training):
+        # 设置 PyTorch 模型模式：True 为训练模式，False 为评估模式。
         self.GRU_model.train(training)
+        # 训练时随机打乱日期组的顺序；验证时按原顺序遍历。
         order = np.random.permutation(len(groups)) if training else range(len(groups))
+        # 保存本 epoch 中每个有效日期的损失
         losses = []
+        # 训练时启用梯度计算；验证时关闭，避免构建反向传播所需的计算图。
         with torch.set_grad_enabled(training):
             for i in order:
+                # 用当天样本的位置从采样器取出窗口，并转换为指定设备上的浮点张量，形状 [N, T, F + 1]
                 batch = torch.as_tensor(sampler[groups[i]], dtype=torch.float32, device=self.device)
+                # 从每只股票的窗口中取最后一个时间步、最后一列，作为该预测日期的标签。形状 [N]。
                 labels = batch[:, -1, -1]
                 valid = torch.isfinite(labels)
                 y = labels[valid]
                 if y.numel() < 2 or y.min() == y.max():
                     continue
+
+                # 取有效股票的全部时间步、去掉最后的标签列，得到 [有效股票数, T, F]，送入 GRU。
+                # 每只股票的完整历史序列仍然参与预测；横截面只用于把同一天的预测放在一起计算损失。
                 pred = self.GRU_model(batch[valid, :, :-1])
+                # 计算当天损失。
                 loss = self.loss_fn(pred, y)
                 if not torch.isfinite(loss):
                     raise FloatingPointError("Non-finite daily loss")
+                # 训练时反向传播梯度并更新模型参数；验证时只记录损失。
+                # 每个有效日期横截面会执行一次参数更新
                 if training:
                     self.train_optimizer.zero_grad()
                     loss.backward()
