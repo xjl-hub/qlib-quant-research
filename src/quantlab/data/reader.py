@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.dataset as ds
 
 from .schema import ADJUST_TYPES
@@ -11,9 +12,24 @@ class RawReader:
 
     def __init__(self, root: str | Path = "data/raw"):
         self.root = Path(root)
+        self._schemas = {}
+
+    def _dataset(self, name):
+        path = self.root / name
+        if name not in self._schemas:
+            inferred = ds.dataset(path, format="parquet", partitioning="hive")
+            fragments = [fragment.physical_schema for fragment in inferred.get_fragments()]
+            if fragments:
+                schema = pa.unify_schemas(fragments, promote_options="permissive")
+                partitions = [inferred.schema.field(n) for n in inferred.schema.names if n not in schema.names]
+                schema = pa.schema([*schema, *partitions])
+            else:
+                schema = inferred.schema
+            self._schemas[name] = schema
+        return ds.dataset(path, format="parquet", partitioning="hive", schema=self._schemas[name])
 
     def _read(self, name, start, end, columns, **filters):
-        data = ds.dataset(self.root / name, format="parquet", partitioning="hive")
+        data = self._dataset(name)
         expr = ds.scalar(True)
         for field, values in filters.items():
             if values is not None:
@@ -47,5 +63,16 @@ class RawReader:
     def read_factors(self, factor_names=None, symbols=None, start_time=None, end_time=None, columns=None):
         return self._read("factors", start_time, end_time, columns, factor_name=factor_names, symbol=symbols)
 
-    def read_style_factors(self, factor_names=None, symbols=None, start_time=None, end_time=None, columns=None):
-        return self._read("style_factors", start_time, end_time, columns, factor_name=factor_names, symbol=symbols)
+    def read_specific_returns(self, symbols=None, start_time=None, end_time=None, columns=None):
+        return self._read("specific_returns", start_time, end_time, columns, symbol=symbols)
+
+    def read_style_factor_exp(self, factor_names=None, symbols=None, start_time=None, end_time=None, columns=None):
+        return self._read(
+            "style_factor_exp", start_time, end_time, columns, factor_name=factor_names, symbol=symbols
+        )
+
+    def read_style_factor_cov(self, entity_ids=None, start_time=None, end_time=None, columns=None):
+        return self._read("style_factor_cov", start_time, end_time, columns, entity_id=entity_ids)
+
+    def read_style_factor_returns(self, start_time=None, end_time=None, columns=None):
+        return self._read("style_factor_returns", start_time, end_time, columns)

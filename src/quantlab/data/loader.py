@@ -45,7 +45,7 @@ def _panel(reader, index, names, group, lag=0):
             if group == "industry":
                 df = reader.read_industries(category=name, **kw)
             else:
-                read = reader.read_style_factors if group == "style" else reader.read_factors
+                read = reader.read_style_factor_exp if group == "style" else reader.read_factors
                 df = read(factor_names=[name], **kw)
             series = df.set_index(["datetime", "symbol"], verify_integrity=True)[field]
             values[:, j] = series.reindex(target).to_numpy()
@@ -87,7 +87,7 @@ class ExposureDataLoader(DataLoader):
     def __init__(self, raw_dir="data/raw", industry=None, style_factors=None):
         self.reader = RawReader(raw_dir)
         self.industry = industry
-        self.style_factors = _names(self.reader, "style_factors", "factor_name", style_factors)
+        self.style_factors = _names(self.reader, "style_factor_exp", "factor_name", style_factors)
         if industry:
             _names(self.reader, "industries", "category", [industry])
         elif not self.style_factors:

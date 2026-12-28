@@ -37,7 +37,11 @@ python -m pip install -e .
 | `calendars/`、`bars/` | 交易日历、股票日行情及交易状态 |
 | `index_bars/`、`index_components/` | 指数日行情、历史成分及权重 |
 | `factors/` | 按因子名和年份分区的因子值 |
-| `industries/`、`style_factors/` | 行业分类与风格暴露 |
+| `industries/` | 行业分类 |
+| `style_factor_exp/` | 风格因子暴露 |
+| `style_factor_returns/` | 风格与行业因子的收益率 |
+| `style_factor_cov/` | 风格与行业因子的因子协方差矩阵 |
+| `specific_returns/` | 股票特质收益率 |
 
 首次使用时运行以下命令，构建并校验 `data/qlib/` 行情库。已有完整行情库时跳过此步，训练仍需保留 `data/raw/factors/`。
 
