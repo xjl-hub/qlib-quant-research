@@ -6,6 +6,7 @@
 """
 
 from copy import deepcopy
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -14,7 +15,6 @@ import torch.nn as nn
 from qlib.data.dataset.handler import DataHandlerLP
 from qlib.log import get_module_logger
 from qlib.model.base import Model
-from qlib.utils import get_or_create_path
 
 from quantlab.data.concepts import IndustryConceptMap
 
@@ -195,7 +195,6 @@ class HIST(Model):
 
         history = {} if evals_result is None else evals_result
         history.update(train=[], valid=[])
-        save_path = get_or_create_path(save_path)
         if self.model_path is not None:
             state = torch.load(self.model_path, map_location=self.device)
             self.HIST_model.load_state_dict(state, strict=False)
@@ -222,6 +221,7 @@ class HIST(Model):
         self.logger.info("best score: %.6lf @ %d", best_score, best_epoch)
         self.HIST_model.load_state_dict(best_param)
         if save_path is not None:
+            Path(save_path).parent.mkdir(parents=True, exist_ok=True)
             torch.save(best_param, save_path)
         self.fitted = True
         if self.use_gpu:
