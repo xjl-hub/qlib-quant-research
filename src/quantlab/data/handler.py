@@ -10,7 +10,7 @@ from .processor import DropAuxiliary, Neutralize
 
 
 class FactorDataHandler(DataHandlerLP):
-    """Compose Alpha, optional exposures and labels in append mode."""
+    """Compose Alpha, optional exposures and labels in independent learning and inference branches."""
 
     def __init__(
         self,
@@ -24,8 +24,10 @@ class FactorDataHandler(DataHandlerLP):
         industry=None,
         style_factors=None,
         factor_lag=0,
+        shared_processors=None,
         infer_processors=None,
         learn_processors=None,
+        process_type=DataHandlerLP.PTYPE_I,
         drop_raw=False,
         **kwargs,
     ):
@@ -33,13 +35,20 @@ class FactorDataHandler(DataHandlerLP):
             raise ValueError("Invalid date range")
         exposure = ExposureDataLoader(raw_dir, industry, style_factors) if industry or style_factors else None
         loader = self._build_data_loader(FactorDataLoader(raw_dir, factors, expressions, factor_lag), exposure, labels)
-        infer, learn = self._build_processors(infer_processors, learn_processors, exposure, labels)
-        self._validate_config(infer, learn, exposure, labels)
+        if process_type != DataHandlerLP.PTYPE_I:
+            raise ValueError("FactorDataHandler requires PTYPE_I; use shared_processors for common transforms")
+        shared = list(shared_processors or [])
+        if learn_processors is None and labels:
+            learn_processors = [DropnaLabel()]
+        infer = self._build_processors(shared, infer_processors, exposure, labels)
+        learn = self._build_processors(shared, learn_processors, exposure, labels)
         super().__init__(
             instruments=instruments,
             start_time=start_time,
             end_time=end_time,
             data_loader=loader,
+            process_type=process_type,
+            shared_processors=shared,
             infer_processors=infer,
             learn_processors=learn,
             drop_raw=drop_raw,
@@ -55,27 +64,38 @@ class FactorDataHandler(DataHandlerLP):
             loaders.append(QlibDataLoader({"label": (list(labels.values()), list(labels))}))
         return NestedDataLoader(loaders, join="left") if len(loaders) > 1 else features
 
-    @staticmethod
-    def _build_processors(infer, learn, exposure, labels):
-        infer = list(infer or [])
-        if exposure and not any(isinstance(p, DropAuxiliary) for p in infer):
-            infer.append(DropAuxiliary())
-        if learn is None:
-            learn = [DropnaLabel()] if labels else []
-        return infer, list(learn)
+    @classmethod
+    def _build_processors(cls, shared, processors, exposure, labels):
+        """Validate a branch's processors and append auxiliary cleanup when needed."""
+        processors = list(processors or [])
+        pipeline = [*shared, *processors]
+        cls._validate_config(pipeline, exposure, labels)
+        dropped = {group for p in pipeline if isinstance(p, DropAuxiliary) for group in p.groups}
+        if exposure and not set(DropAuxiliary().groups).issubset(dropped):
+            processors.append(DropAuxiliary())
+        return processors
 
     @staticmethod
-    def _validate_config(infer, learn, exposure, labels):
-        industry = exposure.industry if exposure else None
-        styles = set(exposure.style_factors if exposure else [])
-        for p in infer + learn:
-            if isinstance(p, DropAuxiliary):
-                if "industry" in p.groups:
-                    industry = None
-                if "style" in p.groups:
-                    styles.clear()
-            if isinstance(p, Neutralize):
-                if (p.industry and p.industry != industry) or not styles.issuperset(p.style_factors):
-                    raise ValueError("Neutralize requires matching industry and style columns before DropAuxiliary")
-            if not labels and (isinstance(p, DropnaLabel) or getattr(p, "fields_group", None) == "label"):
-                raise ValueError("Label processor requires labels")
+    def _validate_config(pipeline, exposure, labels):
+        if not labels:
+            for processor in pipeline:
+                if isinstance(processor, DropnaLabel) or getattr(processor, "fields_group", None) == "label":
+                    raise ValueError("Label processor requires labels")
+
+        available_industry = exposure.industry if exposure else None
+        available_styles = set(exposure.style_factors) if exposure else set()
+        for processor in pipeline:
+            if isinstance(processor, DropAuxiliary):
+                if "industry" in processor.groups:
+                    available_industry = None
+                if "style" in processor.groups:
+                    available_styles.clear()
+                continue
+
+            if not isinstance(processor, Neutralize):
+                continue
+
+            industry_ok = not processor.industry or processor.industry == available_industry
+            style_ok = available_styles.issuperset(processor.style_factors)
+            if not (industry_ok and style_ok):
+                raise ValueError("Neutralize requires matching industry and style columns before DropAuxiliary")

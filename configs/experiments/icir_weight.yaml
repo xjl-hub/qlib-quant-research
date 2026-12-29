@@ -23,7 +23,7 @@ task:
           instruments: csi500
           raw_dir: data/raw
           factors: all
-          infer_processors:
+          shared_processors:
             - {class: InfToNaN, module_path: quantlab.data.processor, kwargs: {fields_group: feature}}
             - {class: MADWinsorize, module_path: quantlab.data.processor, kwargs: {fields_group: feature}}
             - {class: CSMedianFill, module_path: quantlab.data.processor, kwargs: {fields_group: feature}}

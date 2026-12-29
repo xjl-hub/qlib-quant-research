@@ -90,7 +90,7 @@ def generate_rolling_tasks(task: dict, *, step: int = 20, mode: str = "expanding
         start = _history_start(calendar, bounds["train"][0], step_len)
         handler.update(start_time=start, end_time=bounds["test"][1])
         # 让处理器仅在当前窗口的训练区间内拟合。
-        for key in ("infer_processors", "learn_processors"):
+        for key in ("shared_processors", "infer_processors", "learn_processors"):
             for processor in handler.get(key, []):
                 params = processor.get("kwargs", {})
                 if "fit_start_time" in params or "fit_end_time" in params:
