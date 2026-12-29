@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import pandas as pd
@@ -7,8 +8,43 @@ import pyarrow.dataset as ds
 from .schema import ADJUST_TYPES
 
 
+INDEX_SIZES = {"000300.XSHG": 300, "000905.XSHG": 500, "000852.XSHG": 1000}
+
+
+def clean_index_components(raw, code):
+    """Repair mixed snapshots and small membership shortfalls before universe filtering."""
+    size = INDEX_SIZES.get(code)
+    if not size or raw.empty:
+        return raw
+    if (raw.update_date > raw.datetime).any() or raw.duplicated(["datetime", "symbol"]).any():
+        raise ValueError(f"{code}: future snapshot or duplicate member")
+    daily = raw.groupby("datetime")
+    mixed = daily.update_date.nunique(dropna=False).gt(1)
+    counts = daily.size()
+    short = counts.between(size - 2, size - 1) & ~mixed
+    repair = mixed | short
+    if not repair.any():
+        return raw
+    affected = raw.datetime.isin(repair[repair].index)
+    rows = raw.loc[affected]
+    if rows.update_date.isna().any() or not rows.weight.gt(0).fillna(False).all():
+        raise ValueError(f"{code}: invalid snapshot inputs")
+    latest = rows.groupby("datetime").update_date.transform("max")
+    kept = rows.loc[rows.update_date == latest].copy()
+    groups = kept.groupby("datetime")
+    error = (groups.weight.sum() - 100).abs()
+    is_mixed = mixed.loc[error.index]
+    invalid = (is_mixed & ((groups.size() != size) | (error > 0.05))) | (error > 0.5)
+    if invalid.any():
+        raise ValueError(f"{code}: unsafe snapshot repair on {invalid[invalid].index[0]}")
+    kept["weight"] = kept.weight * (100 / groups.weight.transform("sum"))
+    logging.warning("%s: removed %d stale rows, rescaled %d short days and %d mixed days",
+                    code, len(rows) - len(kept), short.sum(), mixed.sum())
+    return pd.concat([raw.loc[~affected], kept]).sort_index()
+
+
 class RawReader:
-    """Read Hive-partitioned Parquet without changing source values."""
+    """Read Hive-partitioned Parquet with optional index snapshot repairs."""
 
     def __init__(self, root: str | Path = "data/raw"):
         self.root = Path(root)
@@ -54,8 +90,28 @@ class RawReader:
     def read_index_bars(self, index_symbols=None, start_time=None, end_time=None, columns=None):
         return self._read("index_bars", start_time, end_time, columns, index_symbol=index_symbols)
 
-    def read_index_components(self, index_symbols=None, symbols=None, start_time=None, end_time=None, columns=None):
-        return self._read("index_components", start_time, end_time, columns, index_symbol=index_symbols, symbol=symbols)
+    def read_index_components(
+        self, index_symbols=None, symbols=None, start_time=None, end_time=None, columns=None, *, clean=True
+    ):
+        """Repair complete daily cross-sections before filtering stocks. Use clean=False for source rows."""
+        if not clean:
+            return self._read(
+                "index_components", start_time, end_time, columns, index_symbol=index_symbols, symbol=symbols
+            )
+        required = ["index_symbol", "datetime", "symbol", "weight", "update_date"]
+        fields = None if columns is None else list(dict.fromkeys([*columns, *required]))
+        frame = self._read("index_components", start_time, end_time, fields, index_symbol=index_symbols)
+        if not frame.empty:
+            parts = [
+                clean_index_components(group, code)
+                for code, group in frame.groupby("index_symbol", sort=False, observed=True, dropna=False)
+            ]
+            frame = pd.concat(parts).sort_index() if len(parts) > 1 else parts[0]
+        if symbols is not None:
+            frame = frame[frame.symbol.isin([symbols] if isinstance(symbols, str) else symbols)]
+        if columns is not None:
+            frame = frame.loc[:, list(columns)]
+        return frame.reset_index(drop=True)
 
     def read_industries(self, category="sw_l1", symbols=None, start_time=None, end_time=None, columns=None):
         return self._read("industries", start_time, end_time, columns, category=category, symbol=symbols)

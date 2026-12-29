@@ -213,7 +213,7 @@ class QlibDataBuilder:
         return bounds
 
     def _components(self, code, days):
-        """Read one index's membership rows in the build period and log data-quality warnings."""
+        """Read the reader's cleaned index snapshots and flag remaining anomalies."""
         raw = self.reader.read_index_components(
             [code],
             columns=["datetime", "symbol", "weight", "update_date"],
