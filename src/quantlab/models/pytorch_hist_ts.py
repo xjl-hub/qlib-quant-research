@@ -245,7 +245,7 @@ class HIST(Model):
 
 
 class HISTModel(nn.Module):
-    """按 Qlib 原生 pytorch_hist.py 保留完整 HIST 网络的各层和计算逻辑。"""
+    """ 完整 HIST 网络的各层和计算逻辑。"""
 
     def __init__(self, d_feat=6, hidden_size=64, num_layers=2, dropout=0.0, base_model="GRU"):
         super().__init__()
@@ -307,35 +307,68 @@ class HISTModel(nn.Module):
         return xy / (x_norm.mm(y_norm.T) + 1e-6)
 
     def forward(self, x, concept_matrix):
+        """ 
+        HIST 网络的前向计算逻辑
+       
+        1.GRU 编码个股时序 → x_hidden
+        2.预定义概念分支：用行业矩阵聚合同行业股票 → 按相似度回传行业信息 → e_shared_back 和 output_es
+        3.隐式概念分支：在剔除行业信息后，找每只股票最相似的另一只股票 → 构造稀疏邻居图 → 聚合同类股票信息 → i_shared_back 和 output_is
+        4.个股残差分支：原始表示减去两个共享信息 → output_indi
+        5.三路相加 → fc_out → 预测收益
+        
+        """
         # TSDatasetH 已给出 [N, T, F]；同时兼容原生 DatasetH 的 [N, F*T] 输入。
         if x.dim() == 2:
+            # 如果是原生 DatasetH 的扁平 [N, F*T] 输入，
+            # 则先 reshape 成 [N, F, T] 再转置成 [N, T, F]，保持兼容。
             x = x.reshape(len(x), self.d_feat, -1).permute(0, 2, 1)
+
+        # 获取当前输入张量所在的设备，确保后续计算在同一设备上进行。
         device = x.device
+
+        # GRU 输出所有时间步的隐藏状态 [N, T, H]，这里丢弃 h_n
         x_hidden, _ = self.rnn(x)
+        # 只取最后一个时间步 x_hidden [N, H]，代表每只股票截至预测日的序列
         x_hidden = x_hidden[:, -1, :]
 
-        # 预定义概念分支
+        # 1、预定义概念分支
         stock_to_concept = concept_matrix
+        # 1.1、行业聚合权重
         stock_to_concept_sum = torch.sum(stock_to_concept, 0).reshape(1, -1).repeat(stock_to_concept.shape[0], 1)
         stock_to_concept_sum = stock_to_concept_sum.mul(concept_matrix)
         stock_to_concept_sum = stock_to_concept_sum + torch.ones(
             stock_to_concept.shape[0], stock_to_concept.shape[1], device=device
         )
         stock_to_concept = stock_to_concept / stock_to_concept_sum
+        # 1.2、聚合行业表示
+        # 每个行业得到其成分股 x_hidden 的加权平均表示 hidden [C,H]
         hidden = torch.t(stock_to_concept).mm(x_hidden)
+        # 去掉当天没有股票覆盖的行业（全零行），变成 [C_active,H]
         hidden = hidden[hidden.sum(1) != 0]
+
+        # 1.3、行业信息回传与分支输出
         if hidden.shape[0] > 0:
+            # 每只股票和每个行业表示的相似度 [N,C_active]，
+            # 在“行业”维度归一化，得到每只股票对各行业的注意力权重
             concept_to_stock = self.softmax_t2s(self.cal_cos_similarity(x_hidden, hidden))
+            # concept_to_stock @ hidden → [N,H]：按相似度为每只股票聚合行业信息
+            # fc_es 映射成行业共享表示 e_shared_info
             e_shared_info = self.fc_es(concept_to_stock.mm(hidden))
+            # 从个股表示中减去，表示“被行业共享信息解释掉的部分”
             e_shared_back = self.fc_es_back(e_shared_info)
+            # 预定义概念分支对最终预测的贡献
             output_es = self.leaky_relu(self.fc_es_fore(e_shared_info))
         else:
+            # 处理当天行业矩阵为空的情况，防止空张量运算报错
             e_shared_back = torch.zeros_like(x_hidden)
             output_es = torch.zeros_like(x_hidden)
 
-        # 隐式概念分支
+        # 2、隐式概念分支
+        # 2.1、先剔除预定义概念信息
+        # 从 x_hidden 中减去预定义概念回传的信息 e_shared_back
         i_shared_info = x_hidden - e_shared_back
         hidden = i_shared_info
+        # 2.2、计算每只股票与其他股票的相似度，得到隐式概念矩阵
         i_stock_to_concept = self.cal_cos_similarity(i_shared_info, hidden)
         dim = i_stock_to_concept.shape[0]
         diag = i_stock_to_concept.diagonal(0)
@@ -351,18 +384,29 @@ class HISTModel(nn.Module):
         i_stock_to_concept = i_stock_to_concept + torch.diag_embed(
             (i_stock_to_concept.sum(0) != 0).float() * diag
         )
+        # 2.3、聚合隐式概念信息
+        # 每只股票得到其与其他股票的相似度加权平均表示 hidden
         hidden = torch.t(i_shared_info).mm(i_stock_to_concept).t()
         hidden = hidden[hidden.sum(1) != 0]
+        # 2.4、隐式概念信息回传与分支输出
         if hidden.shape[0] > 0:
+            # 每只股票和每个隐式概念表示的相似度，对隐式概念做注意力归一化
             i_concept_to_stock = self.softmax_t2s(self.cal_cos_similarity(i_shared_info, hidden))
+            # 聚合隐式概念信息，再映射成隐式概念共享表示 i_shared_info
             i_shared_info = self.fc_is(i_concept_to_stock.mm(hidden))
+            # 从个股表示中减去，表示“被隐式概念共享信息解释掉的部分”
             i_shared_back = self.fc_is_back(i_shared_info)
+            # 隐式概念分支对最终预测的贡献
             output_is = self.leaky_relu(self.fc_is_fore(i_shared_info))
         else:
+            # 处理当天隐式概念矩阵为空的情况，防止空张量运算报错
             i_shared_back = torch.zeros_like(x_hidden)
             output_is = torch.zeros_like(x_hidden)
 
-        # 个股残差分支
+        # 3、个股残差分支
+        # 3.1、从个股表示中减去预定义概念和隐式概念回传的信息，得到个股残差信息
         individual_info = x_hidden - e_shared_back - i_shared_back
+        # 3.2、个股残差分支对最终预测的贡献
         output_indi = self.leaky_relu(self.fc_indi(individual_info))
+        # 映射到标量预测 [N,1]，再 squeeze(-1) 变成 [N]
         return self.fc_out(output_es + output_is + output_indi).squeeze(-1)
