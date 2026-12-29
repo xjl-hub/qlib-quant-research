@@ -14,14 +14,14 @@ INDEX_SIZES = {"000300.XSHG": 300, "000905.XSHG": 500, "000852.XSHG": 1000}
 def clean_index_components(raw, code):
     """Repair mixed snapshots and small membership shortfalls before universe filtering."""
     size = INDEX_SIZES.get(code)
-    if not size or raw.empty:
+    if raw.empty or (size is None and code != "000985.XSHG"):
         return raw
     if (raw.update_date > raw.datetime).any() or raw.duplicated(["datetime", "symbol"]).any():
         raise ValueError(f"{code}: future snapshot or duplicate member")
     daily = raw.groupby("datetime")
     mixed = daily.update_date.nunique(dropna=False).gt(1)
-    counts = daily.size()
-    short = counts.between(size - 2, size - 1) & ~mixed
+    # CSI All Share has no fixed count. Only mixed dates need repair.
+    short = daily.size().between(size - 2, size - 1) & ~mixed if size else pd.Series(False, index=mixed.index)
     repair = mixed | short
     if not repair.any():
         return raw
@@ -34,7 +34,9 @@ def clean_index_components(raw, code):
     groups = kept.groupby("datetime")
     error = (groups.weight.sum() - 100).abs()
     is_mixed = mixed.loc[error.index]
-    invalid = (is_mixed & ((groups.size() != size) | (error > 0.05))) | (error > 0.5)
+    invalid = error > 0.5
+    if size:
+        invalid |= is_mixed & ((groups.size() != size) | (error > 0.05))
     if invalid.any():
         raise ValueError(f"{code}: unsafe snapshot repair on {invalid[invalid].index[0]}")
     kept["weight"] = kept.weight * (100 / groups.weight.transform("sum"))
