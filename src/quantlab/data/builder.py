@@ -23,7 +23,7 @@ from .reader import RawReader
 from .schema import ADJUST_TYPES, BIN_DTYPE, BIN_SUFFIX, INDEX_NAMES, QUOTE_BINS, WEIGHT_SUFFIX, write_bin
 
 # 步骤按依赖顺序执行，manifest 记录参数、日历与已完成步骤
-STEPS = ("calendar", "instruments", "quotes", "weights")
+STEPS = ("calendar", "instruments", "quotes", "weights", "risk_model")
 MANIFEST = "manifest.json"
 LEGACY_SCOPE = ".scope.json"
 VERSION = 1
@@ -63,13 +63,14 @@ class Manifest:
     parameters: dict
     calendar: dict
     built: tuple[str, ...] = ()
+    risk_calendar: dict | None = None
 
     @classmethod
     def read(cls, path):
         data = json.loads(path.read_text())
         if data.get("version") != VERSION:
             raise ValueError(f"Unsupported manifest version: {data.get('version')}")
-        return cls(data["parameters"], data["calendar"], tuple(data["built"]))
+        return cls(data["parameters"], data["calendar"], tuple(data["built"]), data.get("risk_calendar"))
 
     def write(self, path):
         data = {
@@ -78,10 +79,13 @@ class Manifest:
             "calendar": self.calendar,
             "built": list(self.built),
         }
+        if self.risk_calendar is not None:
+            data["risk_calendar"] = self.risk_calendar
         path.write_text(json.dumps(data, indent=2))
 
-    def done(self, step):
-        return Manifest(self.parameters, self.calendar, tuple(s for s in STEPS if s in {*self.built, step}))
+    def done(self, step, risk_calendar=None):
+        built = tuple(s for s in STEPS if s in {*self.built, step})
+        return Manifest(self.parameters, self.calendar, built, risk_calendar or self.risk_calendar)
 
 
 class QlibDataBuilder:
@@ -153,7 +157,7 @@ class QlibDataBuilder:
         logging.info("Migrated %s to %s", LEGACY_SCOPE, MANIFEST)
         return manifest
 
-    def _manifest(self, plan=None):
+    def _manifest(self, plan=None, *, risk=False):
         """Load the manifest, migrating a legacy .scope.json, and check it against the plan."""
         path = self.output_dir / MANIFEST
         legacy = self.output_dir / LEGACY_SCOPE
@@ -167,6 +171,10 @@ class QlibDataBuilder:
             if self.output_dir.exists() and any(self.output_dir.iterdir()):
                 raise ValueError("Use an empty output directory")
             return Manifest(plan.parameters, plan.calendar)
+        if risk:
+            return manifest
+        if plan is not None and manifest.built == ("risk_model",):
+            return Manifest(plan.parameters, plan.calendar, manifest.built, manifest.risk_calendar)
         if plan is not None:
             for key, value in plan.parameters.items():
                 current = manifest.parameters[key]
@@ -181,10 +189,12 @@ class QlibDataBuilder:
         return manifest
 
     def _commit(self, plan, step, action):
-        manifest = self._manifest(plan)
+        risk = step == "risk_model"
+        manifest = self._manifest(plan, risk=risk)
         self.output_dir.mkdir(parents=True, exist_ok=True)
-        action(plan)
-        manifest.done(step).write(self.output_dir / MANIFEST)
+        result = action(plan)
+        manifest.done(step, plan.calendar if risk else None).write(self.output_dir / MANIFEST)
+        return result
 
     def write_calendar(self, plan):
         self._commit(plan, "calendar", self._write_calendar)
@@ -419,9 +429,90 @@ class QlibDataBuilder:
                 np.testing.assert_allclose(actual, expected.loc[sample], rtol=1e-6, err_msg=f"{field} {day}")
             logging.info("Verified %s via D.features", field)
 
+    def write_risk_model(self, plan):
+        """Build the CSI All Share risk universe under the Qlib root."""
+        if plan.stocks or plan.indices != ("000985.XSHG",):
+            raise ValueError("Risk data requires the full CSI All Share universe")
+        counts = self._commit(plan, "risk_model", self._write_risk_model)
+        logging.info("Built risk data: %s", counts)
+        return counts
+
+    def _write_risk_model(self, plan):
+        reader = self.reader
+        days = plan.days
+        calendar = pd.DatetimeIndex(reader.read_calendar().datetime).sort_values()
+        members = reader.read_index_components(
+            "000985.XSHG", start_time=days[0], end_time=days[-1], columns=["datetime", "symbol"]
+        )
+        if members.empty:
+            raise ValueError("No CSI All Share members in requested period")
+        if not days.equals(pd.DatetimeIndex(members.datetime.unique()).sort_values()):
+            raise ValueError("Incomplete membership calendar")
+        history = calendar[max(0, calendar.get_loc(days[0]) - 249):calendar.get_loc(days[-1]) + 1]
+        ret = reader.read_specific_returns(start_time=history[0], end_time=days[-1])
+        vol = specific_risk(ret.pivot(index="datetime", columns="symbol", values="specific_return"), history)
+        counts = dict(days=len(days), stocks=0, style_fills=0, risk_fills=0)
+        for _, group in members.groupby(members.datetime.dt.year):
+            dates = dict(start_time=group.datetime.min(), end_time=group.datetime.max())
+            keys = ["datetime", "symbol"]
+            index = pd.MultiIndex.from_frame(group[keys]).sort_values()
+            industry = reader.read_industries(**dates).set_index(keys).industry_code.reindex(index)
+            exposures = {}
+            covariance = reader.read_style_factor_cov(**dates).set_index(["datetime", "entity_id"])
+            for name in covariance.columns:
+                if name.isdigit() or name in {"year", "country"}:
+                    continue
+                data = reader.read_style_factor_exp(name, **dates)
+                exposures[name] = data.set_index(keys).factor_value.reindex(index)
+            styles = pd.DataFrame(exposures)
+            for day, rows in styles.groupby(level=0):
+                rows = rows.droplevel(0)
+                risk = vol.loc[day].reindex(rows.index)
+                counts["stocks"] += len(rows)
+                counts["style_fills"] += int(rows.isna().sum().sum())
+                counts["risk_fills"] += int(risk.isna().sum())
+                try:
+                    values = risk_snapshot(rows, industry.loc[day], covariance.loc[day], risk)
+                except (ValueError, KeyError) as exc:
+                    raise ValueError(f"{day.date()}: {exc}") from exc
+                folder = self.output_dir / "riskmodel" / day.strftime("%Y%m%d")
+                folder.mkdir(parents=True, exist_ok=True)
+                for name, value in zip(("factor_exp", "factor_cov", "specific_risk"), values):
+                    value.to_pickle(folder / f"{name}.pkl")
+        return counts
+
+
+    def _verify_risk_model(self, days):
+        members = self._components("000985.XSHG", days)
+        groups = members.groupby("datetime")
+        for day in days:
+            folder = self.output_dir / "riskmodel" / day.strftime("%Y%m%d")
+            exp = pd.read_pickle(folder / "factor_exp.pkl")
+            cov = pd.read_pickle(folder / "factor_cov.pkl")
+            risk = pd.read_pickle(folder / "specific_risk.pkl")
+            expected = groups.get_group(day).symbol.sort_values().map(to_qlib_symbol)
+            if not (
+                exp.index.tolist() == expected.tolist()
+                and isinstance(risk, pd.Series) and risk.index.equals(exp.index)
+                and cov.index.equals(exp.columns) and cov.columns.equals(exp.columns)
+                and np.isfinite(exp.values).all() and np.isfinite(risk).all() and (risk > 0).all()
+                and np.isfinite(cov.values).all() and np.allclose(cov, cov.T)
+                and np.linalg.eigvalsh(cov.values).min() >= -1e-10
+            ):
+                raise ValueError(f"Invalid risk data on {day.date()}")
+
     def verify(self):
         """Read the build back through Qlib and compare it with the raw data."""
         manifest = self._manifest()
+        if "risk_model" in manifest.built:
+            period = manifest.risk_calendar or manifest.calendar
+            days = convert_calendar(self.reader.read_calendar(
+                start_time=period["start"], end_time=period["end"]
+            ))
+            self._verify_risk_model(days)
+            logging.info("Verified risk data for %d days", len(days))
+            if manifest.built == ("risk_model",):
+                return
         qlib.init(provider_uri=str(self.output_dir.resolve()), region=REG_CN, kernels=1, clear_mem_cache=True)
         adjust_type = manifest.parameters.get("adjust_type") or "pre"
         days, full = self._dates(manifest.calendar["start"], manifest.calendar["future"], adjust_type)
@@ -433,3 +524,34 @@ class QlibDataBuilder:
         if "weights" in manifest.built:
             self._verify_weights(manifest.parameters, days)
         logging.info("Verified %s", ", ".join(manifest.built))
+
+
+def specific_risk(returns, days):
+    """Daily percentage points, assuming JQ covariance is in percent squared."""
+    return returns.reindex(days).rolling(250, min_periods=60).std() * 100
+
+
+def risk_snapshot(styles, industries, cov, risk):
+    """Align by labels before Qlib strips all labels from the matrices."""
+    codes = sorted(k for k in cov.index if k.isdigit())
+    factors = codes + sorted(styles.columns)
+    if not codes or set(cov.index) - {"country"} != set(factors):
+        raise ValueError("Unexpected risk factors")
+    cov = cov.loc[factors, factors].astype(float)
+    if not np.isfinite(cov.values).all() or not np.allclose(cov, cov.T, atol=1e-10, rtol=0):
+        raise ValueError("Invalid covariance")
+    cov = (cov + cov.T) / 2
+    if np.linalg.eigvalsh(cov.values).min() < -1e-10:
+        raise ValueError("Indefinite covariance")
+    industries = industries.reindex(styles.index)
+    if not industries.isin(codes).all():
+        raise ValueError("Missing or unknown industry")
+    dummy = pd.get_dummies(industries, dtype=float).reindex(columns=codes, fill_value=0)
+    exp = pd.concat([dummy, styles.fillna(styles.median())], axis=1)[factors]
+    risk = risk.reindex(exp.index)
+    risk = risk.fillna(risk.median()).rename("specific_risk")
+    if not np.isfinite(exp.values).all() or not np.isfinite(risk).all() or (risk <= 0).any():
+        raise ValueError("Invalid exposure or specific risk")
+    exp.index = pd.Index(exp.index.map(to_qlib_symbol), name="instrument")
+    risk.index = exp.index
+    return exp, cov, risk

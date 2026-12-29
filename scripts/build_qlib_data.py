@@ -8,6 +8,7 @@ TARGETS = {
     "calendar": "write_calendar",
     "instruments": "write_instruments",
     "quotes": "write_quotes",
+    "risk_model": "write_risk_model",
     "weights": "write_weights",
 }
 
@@ -25,6 +26,10 @@ def main():
     p.add_argument("--verify", action="store_true")
     a = p.parse_args()
     logging.basicConfig(level=logging.INFO)
+    risk = a.target == "risk_model"
+    if risk:
+        a.start_time = a.start_time or "2024-09-30"
+        a.indices = a.indices or ["000985.XSHG"]
     b = QlibDataBuilder(a.raw_dir, a.output_dir)
     when = dict(start_time=a.start_time, end_time=a.end_time)
     if a.target == "all":
