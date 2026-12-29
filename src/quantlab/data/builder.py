@@ -70,7 +70,14 @@ class Manifest:
         data = json.loads(path.read_text())
         if data.get("version") != VERSION:
             raise ValueError(f"Unsupported manifest version: {data.get('version')}")
-        return cls(data["parameters"], data["calendar"], tuple(data["built"]), data.get("risk_calendar"))
+        periods = data.get("risk_calendar")
+        if periods and "start" in periods:
+            # 旧清单未区分股票池，按迁移后的目录识别已有数据。
+            markets = [m for m in ("csi500", "csi_all") if (path.parent / "riskmodel" / m).is_dir()]
+            if len(markets) != 1:
+                raise ValueError("Migrate legacy risk data to a single riskmodel/<market> directory first")
+            periods = {markets[0]: periods}
+        return cls(data["parameters"], data["calendar"], tuple(data["built"]), periods)
 
     def write(self, path):
         data = {
@@ -193,7 +200,10 @@ class QlibDataBuilder:
         manifest = self._manifest(plan, risk=risk)
         self.output_dir.mkdir(parents=True, exist_ok=True)
         result = action(plan)
-        manifest.done(step, plan.calendar if risk else None).write(self.output_dir / MANIFEST)
+        calendars = manifest.risk_calendar
+        if risk:
+            calendars = {**(calendars or {}), INDEX_NAMES[plan.indices[0]]: plan.calendar}
+        manifest.done(step, calendars).write(self.output_dir / MANIFEST)
         return result
 
     def write_calendar(self, plan):
@@ -430,9 +440,9 @@ class QlibDataBuilder:
             logging.info("Verified %s via D.features", field)
 
     def write_risk_model(self, plan):
-        """Build the CSI All Share risk universe under the Qlib root."""
-        if plan.stocks or plan.indices != ("000985.XSHG",):
-            raise ValueError("Risk data requires the full CSI All Share universe")
+        """Build one risk universe under riskmodel/<market>."""
+        if plan.stocks or plan.indices not in (("000985.XSHG",), ("000905.XSHG",)):
+            raise ValueError("Select CSI 500 or CSI All Share without a stock filter")
         counts = self._commit(plan, "risk_model", self._write_risk_model)
         logging.info("Built risk data: %s", counts)
         return counts
@@ -442,10 +452,10 @@ class QlibDataBuilder:
         days = plan.days
         calendar = pd.DatetimeIndex(reader.read_calendar().datetime).sort_values()
         members = reader.read_index_components(
-            "000985.XSHG", start_time=days[0], end_time=days[-1], columns=["datetime", "symbol"]
+            plan.indices[0], start_time=days[0], end_time=days[-1], columns=["datetime", "symbol"]
         )
         if members.empty:
-            raise ValueError("No CSI All Share members in requested period")
+            raise ValueError("No index members in requested period")
         if not days.equals(pd.DatetimeIndex(members.datetime.unique()).sort_values()):
             raise ValueError("Incomplete membership calendar")
         history = calendar[max(0, calendar.get_loc(days[0]) - 249):calendar.get_loc(days[-1]) + 1]
@@ -475,18 +485,18 @@ class QlibDataBuilder:
                     values = risk_snapshot(rows, industry.loc[day], covariance.loc[day], risk)
                 except (ValueError, KeyError) as exc:
                     raise ValueError(f"{day.date()}: {exc}") from exc
-                folder = self.output_dir / "riskmodel" / day.strftime("%Y%m%d")
+                folder = self.output_dir / "riskmodel" / INDEX_NAMES[plan.indices[0]] / day.strftime("%Y%m%d")
                 folder.mkdir(parents=True, exist_ok=True)
                 for name, value in zip(("factor_exp", "factor_cov", "specific_risk"), values):
                     value.to_pickle(folder / f"{name}.pkl")
         return counts
 
 
-    def _verify_risk_model(self, days):
-        members = self._components("000985.XSHG", days)
+    def _verify_risk_model(self, days, code):
+        members = self._components(code, days)
         groups = members.groupby("datetime")
         for day in days:
-            folder = self.output_dir / "riskmodel" / day.strftime("%Y%m%d")
+            folder = self.output_dir / "riskmodel" / INDEX_NAMES[code] / day.strftime("%Y%m%d")
             exp = pd.read_pickle(folder / "factor_exp.pkl")
             cov = pd.read_pickle(folder / "factor_cov.pkl")
             risk = pd.read_pickle(folder / "specific_risk.pkl")
@@ -505,12 +515,13 @@ class QlibDataBuilder:
         """Read the build back through Qlib and compare it with the raw data."""
         manifest = self._manifest()
         if "risk_model" in manifest.built:
-            period = manifest.risk_calendar or manifest.calendar
-            days = convert_calendar(self.reader.read_calendar(
-                start_time=period["start"], end_time=period["end"]
-            ))
-            self._verify_risk_model(days)
-            logging.info("Verified risk data for %d days", len(days))
+            codes = {name: code for code, name in INDEX_NAMES.items()}
+            for market, period in manifest.risk_calendar.items():
+                days = convert_calendar(self.reader.read_calendar(
+                    start_time=period["start"], end_time=period["end"]
+                ))
+                self._verify_risk_model(days, codes[market])
+                logging.info("Verified %s risk data for %d days", market, len(days))
             if manifest.built == ("risk_model",):
                 return
         qlib.init(provider_uri=str(self.output_dir.resolve()), region=REG_CN, kernels=1, clear_mem_cache=True)
