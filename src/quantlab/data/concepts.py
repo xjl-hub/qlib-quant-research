@@ -41,13 +41,13 @@ class IndustryConceptMap:
         series = frame.set_index(["datetime", "instrument"])["industry_code"]
         return series.astype("string").reindex(index)
 
-    def matrices(self, index, groups):
+    def matrices(self, index, group_indices):
         """为每日股票列表返回 [股票数, 行业数] 的二值矩阵，缺失行业整行置零。"""
         codes = self._read(index)
         names = sorted({str(v) for v in codes.dropna().unique()})
         lookup = {name: j for j, name in enumerate(names)}
         matrices = []
-        for rows in groups:
+        for rows in group_indices:
             values = codes.iloc[rows].fillna("").astype(str).to_numpy()
             matrix = np.zeros((len(rows), len(names)), dtype=np.float32)
             # 每只股票只属于一个申万一级行业，因此每行最多放一个 1。

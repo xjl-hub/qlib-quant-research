@@ -116,6 +116,8 @@ class HIST(Model):
         mask = torch.isfinite(label)
         if self.loss == "mse":
             return torch.mean((pred[mask] - label[mask]) ** 2)
+        # SoftRankICLoss 继承 nn.Module，
+        # 因此 self.criterion(...) 调用时，会通过 PyTorch 的 __call__ 自动进入它的 forward()
         return self.criterion(pred[mask], label[mask])
 
     def metric_fn(self, pred, label):
@@ -130,27 +132,27 @@ class HIST(Model):
             return -self.loss_fn(pred, label)
         raise ValueError(f"unknown metric `{self.metric}`")
 
-    def _concept_matrices(self, index, groups):
+    def _concept_matrices(self, index, group_indices):
         """为每个交易日的股票截面构造概念矩阵。"""
         if self.concept_map is not None:
-            return self.concept_map.matrices(index, groups)
+            return self.concept_map.matrices(index, group_indices)
         ids = index.get_level_values("instrument").map(self._stock_index).to_numpy(dtype=float)
         ids[~np.isfinite(ids)] = min(733, len(self._stock2concept) - 1)
         ids = ids.astype(int)
-        return [self._stock2concept[ids[rows]].astype(np.float32) for rows in groups]
+        return [self._stock2concept[ids[rows]].astype(np.float32) for rows in group_indices]
 
     def _prepare(self, dataset, segment, data_key):
         sampler = dataset.prepare(segment, col_set=["feature", "label"], data_key=data_key)
         sampler.config(fillna_type="ffill+bfill")
         index = sampler.get_index()
-        groups = daily_indices(index)
-        matrices = self._concept_matrices(index, groups)
-        return sampler, groups, matrices
+        group_indices = daily_indices(index)
+        matrices = self._concept_matrices(index, group_indices)
+        return sampler, group_indices, matrices
 
-    def train_epoch(self, sampler, groups, matrices):
+    def train_epoch(self, sampler, group_indices, matrices):
         self.HIST_model.train()
-        for i in np.random.permutation(len(groups)):
-            batch = torch.as_tensor(sampler[groups[i]], dtype=torch.float32, device=self.device)
+        for i in np.random.permutation(len(group_indices)):
+            batch = torch.as_tensor(sampler[group_indices[i]], dtype=torch.float32, device=self.device)
             labels = batch[:, -1, -1]
             valid = torch.isfinite(labels)
             if valid.sum() < 2 or labels[valid].min() == labels[valid].max():
@@ -160,17 +162,18 @@ class HIST(Model):
             loss = self.loss_fn(pred, labels)
             if not torch.isfinite(loss):
                 raise FloatingPointError("Non-finite daily loss")
+            # 梯度清零、反向传播、梯度裁剪、参数更新
             self.train_optimizer.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_value_(self.HIST_model.parameters(), 3.0)
             self.train_optimizer.step()
 
-    def test_epoch(self, sampler, groups, matrices):
+    def test_epoch(self, sampler, group_indices, matrices):
         self.HIST_model.eval()
         losses = []
         scores = []
         with torch.no_grad():
-            for i, rows in enumerate(groups):
+            for i, rows in enumerate(group_indices):
                 batch = torch.as_tensor(sampler[rows], dtype=torch.float32, device=self.device)
                 labels = batch[:, -1, -1]
                 valid = torch.isfinite(labels)
@@ -199,6 +202,7 @@ class HIST(Model):
             state = torch.load(self.model_path, map_location=self.device)
             self.HIST_model.load_state_dict(state, strict=False)
 
+        # 逐 epoch 训练、验证、记录最优模型和早停逻辑
         best_score = -np.inf
         best_epoch = 0
         best_param = deepcopy(self.HIST_model.state_dict())
@@ -231,12 +235,17 @@ class HIST(Model):
     def predict(self, dataset, segment="test"):
         if not self.fitted:
             raise ValueError("model is not fitted yet!")
-        sampler, groups, matrices = self._prepare(dataset, segment, DataHandlerLP.DK_I)
+        # 准备测试数据
+        sampler, group_indices, matrices = self._prepare(dataset, segment, DataHandlerLP.DK_I)
+        # 获取索引并预分配预测结果
         index = sampler.get_index()
         preds = np.empty(len(index), dtype=np.float32)
+        # 切换到评估模式，关闭 dropout 等训练时行为
         self.HIST_model.eval()
+        # 关闭梯度计算
         with torch.no_grad():
-            for rows, concept in zip(groups, matrices):
+            # 按交易日逐日预测
+            for rows, concept in zip(group_indices, matrices):
                 batch = torch.as_tensor(sampler[rows], dtype=torch.float32, device=self.device)
                 concept = torch.as_tensor(concept, dtype=torch.float32, device=self.device)
                 values = self.HIST_model(batch[:, :, :-1], concept).cpu().numpy().reshape(-1)
