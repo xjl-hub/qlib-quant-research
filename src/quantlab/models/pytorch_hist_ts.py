@@ -18,6 +18,7 @@ from qlib.model.base import Model
 
 from quantlab.utils import daily_indices
 from quantlab.data.concepts import PredefinedConceptMap
+from .pytorch_att_gru_ts import AttentionGRUModel
 from .rank_loss import SoftRankICLoss
 
 
@@ -48,6 +49,11 @@ class HIST(Model):
         stock2concept=None,
         stock_index=None,
         style_factors=None,
+        attention_size=None,
+        attention_dropout=0.0,
+        attention_temperature=1.0,
+        attention_fusion="residual",
+        attention_scale=0.1,
         **kwargs,
     ):
         self.logger = get_module_logger("HIST")
@@ -84,6 +90,11 @@ class HIST(Model):
             num_layers=num_layers,
             dropout=dropout,
             base_model=base_model,
+            attention_size=attention_size,
+            attention_dropout=attention_dropout,
+            attention_temperature=attention_temperature,
+            attention_fusion=attention_fusion,
+            attention_scale=attention_scale,
         ).to(self.device)
         self.criterion = (
             nn.MSELoss() if loss == "mse" else SoftRankICLoss(method=loss, temperature=temperature)
@@ -261,11 +272,22 @@ class HIST(Model):
 class HISTModel(nn.Module):
     """ 完整 HIST 网络的各层和计算逻辑。"""
 
-    def __init__(self, d_feat=6, hidden_size=64, num_layers=2, dropout=0.0, base_model="GRU"):
+    def __init__(self, d_feat=6, hidden_size=64, num_layers=2, dropout=0.0, base_model="GRU",
+                 attention_size=None, attention_dropout=0.0, attention_temperature=1.0,
+                 attention_fusion="residual", attention_scale=0.1):
         super().__init__()
         self.d_feat = d_feat
         self.hidden_size = hidden_size
-        if base_model == "GRU":
+        if base_model == "AttentionGRU":
+            self.rnn = AttentionGRUModel(
+                d_feat, hidden_size, num_layers, dropout, use_prediction=False,
+                attention_size=attention_size,
+                attention_dropout=attention_dropout,
+                attention_temperature=attention_temperature,
+                attention_fusion=attention_fusion,
+                attention_scale=attention_scale,
+            )
+        elif base_model == "GRU":
             self.rnn = nn.GRU(
                 input_size=d_feat,
                 hidden_size=hidden_size,
@@ -340,10 +362,13 @@ class HISTModel(nn.Module):
         # 获取当前输入张量所在的设备，确保后续计算在同一设备上进行。
         device = x.device
 
-        # GRU 输出所有时间步的隐藏状态 [N, T, H]，这里丢弃 h_n
-        x_hidden, _ = self.rnn(x)
-        # 只取最后一个时间步 x_hidden [N, H]，代表每只股票截至预测日的序列
-        x_hidden = x_hidden[:, -1, :]
+        if isinstance(self.rnn, AttentionGRUModel):
+            # AttentionGRU 返回注意力聚合后的股票表示[N, H]
+            x_hidden = self.rnn(x)
+        else:
+            # 原生 RNN 返回所有时间步的隐藏状态 [N, T, H]
+            output, _ = self.rnn(x)
+            x_hidden = output[:, -1, :]
 
         # 1、预定义概念分支
         stock_to_concept = concept_matrix
