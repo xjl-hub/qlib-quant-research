@@ -2,7 +2,7 @@
 
 实现框架参考 Qlib 的 pytorch_gru.py / pytorch_gru_ts.py，
 模型结构参考 qlib.contrib.model.pytorch_hist.HISTModel，
-并适配当前项目的 TSDatasetH、申万行业概念矩阵和排序损失。
+并适配当前项目的 TSDatasetH、行业与风格预定义概念矩阵和排序损失。
 """
 
 from copy import deepcopy
@@ -16,7 +16,7 @@ from qlib.data.dataset.handler import DataHandlerLP
 from qlib.log import get_module_logger
 from qlib.model.base import Model
 
-from quantlab.data.concepts import IndustryConceptMap
+from quantlab.data.concepts import PredefinedConceptMap
 
 from .pytorch_gru_cs import daily_indices
 from .rank_loss import SoftRankICLoss
@@ -48,6 +48,7 @@ class HIST(Model):
         industry="sw_l1",
         stock2concept=None,
         stock_index=None,
+        style_factors=None,
         **kwargs,
     ):
         self.logger = get_module_logger("HIST")
@@ -97,6 +98,8 @@ class HIST(Model):
 
         # 默认使用当前项目的申万行业分类；也兼容原生 stock2concept/stock_index 文件。
         if stock2concept is not None or stock_index is not None:
+            if style_factors is not None:
+                raise ValueError("Style groups require dynamic industry concepts")
             if stock2concept is None or stock_index is None:
                 raise ValueError("stock2concept 和 stock_index 需要同时提供")
             self._stock2concept = np.load(stock2concept)
@@ -105,7 +108,7 @@ class HIST(Model):
         else:
             self._stock2concept = None
             self._stock_index = None
-            self.concept_map = IndustryConceptMap(raw_dir=raw_dir, category=industry)
+            self.concept_map = PredefinedConceptMap(raw_dir=raw_dir, category=industry, style_factors=style_factors)
         self.fitted = False
 
     @property
