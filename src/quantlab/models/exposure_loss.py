@@ -71,8 +71,12 @@ def exposure_loss(pred, benchmark_weight, industry, style, temperature=1.0):
     weights = torch.cat([weights, torch.zeros_like(benchmark_weight[pred.numel():])])
     active = weights - benchmark_weight / benchmark_weight.sum()
     # 将当天出现的行业压缩成连续编号，按行业汇总主动权重，等价于行业哑变量矩阵转置乘主动权重。
-    codes, inverse = torch.unique(industry, return_inverse=True)
-    industry_exp = pred.new_zeros(codes.numel()).scatter_add_(0, inverse, active)
+    unique_industries, stock_industry_indices = torch.unique(industry, return_inverse=True)
+    industry_matrix = torch.nn.functional.one_hot(
+        stock_industry_indices,
+        num_classes=unique_industries.numel(),
+    ).to(dtype=active.dtype)
+    industry_exp = industry_matrix.T @ active
     # 风格矩阵形状为 [股票数, 风格数]，保留聚宽原始尺度。
     style_exp = style.T @ active
     # 两类偏离分别取均方值，正负偏离对称惩罚，系数在训练时施加。
