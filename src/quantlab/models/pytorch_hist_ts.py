@@ -232,14 +232,15 @@ class HIST(Model):
             torch.cuda.empty_cache()
         return self
 
-    def predict(self, dataset, segment="test"):
+    def predict(self, dataset, segment="test", *, return_components=False):
         if not self.fitted:
             raise ValueError("model is not fitted yet!")
         # 准备测试数据
         sampler, group_indices, matrices = self._prepare(dataset, segment, DataHandlerLP.DK_I)
         # 获取索引并预分配预测结果
         index = sampler.get_index()
-        preds = np.empty(len(index), dtype=np.float32)
+        columns = ["score", "predefined", "hidden", "individual", "bias"]
+        preds = np.empty((len(index), len(columns)) if return_components else len(index), dtype=np.float32)
         # 切换到评估模式，关闭 dropout 等训练时行为
         self.HIST_model.eval()
         # 关闭梯度计算
@@ -248,8 +249,10 @@ class HIST(Model):
             for rows, concept in zip(group_indices, matrices):
                 batch = torch.as_tensor(sampler[rows], dtype=torch.float32, device=self.device)
                 concept = torch.as_tensor(concept, dtype=torch.float32, device=self.device)
-                values = self.HIST_model(batch[:, :, :-1], concept).cpu().numpy().reshape(-1)
-                preds[rows] = values
+                values = self.HIST_model(batch[:, :, :-1], concept, return_components=return_components)
+                preds[rows] = values.cpu().numpy()
+        if return_components:
+            return pd.DataFrame(preds, index=index, columns=columns).sort_index()
         return pd.Series(preds, index=index).sort_index()
 
 
@@ -315,7 +318,7 @@ class HISTModel(nn.Module):
         y_norm = torch.sqrt(torch.sum(y * y, dim=1)).reshape(-1, 1)
         return xy / (x_norm.mm(y_norm.T) + 1e-6)
 
-    def forward(self, x, concept_matrix):
+    def forward(self, x, concept_matrix, *, return_components=False):
         """ 
         HIST 网络的前向计算逻辑
        
@@ -418,4 +421,10 @@ class HISTModel(nn.Module):
         # 3.2、个股残差分支对最终预测的贡献
         output_indi = self.leaky_relu(self.fc_indi(individual_info))
         # 映射到标量预测 [N,1]，再 squeeze(-1) 变成 [N]
-        return self.fc_out(output_es + output_is + output_indi).squeeze(-1)
+        score = self.fc_out(output_es + output_is + output_indi).squeeze(-1)
+        if not return_components:
+            return score
+        # 共享预测头的偏置只计一次，三个分支使用同一组已训练的权重。
+        parts = [nn.functional.linear(branch, self.fc_out.weight).squeeze(-1)
+                 for branch in (output_es, output_is, output_indi)]
+        return torch.stack([score, *parts, self.fc_out.bias.expand_as(score)], dim=1)
