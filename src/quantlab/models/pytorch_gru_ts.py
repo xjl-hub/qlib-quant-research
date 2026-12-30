@@ -4,20 +4,14 @@ from copy import deepcopy
 
 import numpy as np
 import torch
-from qlib.contrib.model.pytorch_gru_ts import GRU
+from qlib.contrib.model.pytorch_gru_ts import GRU as QlibGRU
 
+from quantlab.utils import daily_indices
 from .exposure_loss import align_exposures, exposure_loss
 from .rank_loss import SoftRankICLoss
 
 
-def daily_indices(index):
-    """Collect actual row positions even for instrument-major TSDataSampler indices."""
-    dates = index.get_level_values("datetime")
-    groups = index.to_frame(index=False).groupby(dates, sort=True).indices
-    return list(groups.values())
-
-
-class CSGRU(GRU):
+class GRU(QlibGRU):
     """Use batch_size only at inference. Shuffle dates, never stocks across dates."""
 
     def __init__(self, loss="sigmoid", temperature=0.1, lambda_industry=0.0, lambda_style=0.0,
@@ -97,7 +91,7 @@ class CSGRU(GRU):
 
     def fit(self, dataset, evals_result=None, save_path=None, reweighter=None, *, exposure_data=None):
         if reweighter is not None:
-            raise ValueError("CSGRU does not support reweighting")
+            raise ValueError("GRU does not support reweighting")
         self.fitted = False
         if self.use_exposure and exposure_data is None:
             raise ValueError("exposure_data is required for exposure regularization")

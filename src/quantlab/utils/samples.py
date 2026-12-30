@@ -35,3 +35,10 @@ def build_sample_index(instruments, start, end) -> pd.MultiIndex:
     if not len(index) or not index.is_unique:
         raise ValueError("Empty or duplicate sample")
     return index.set_names(["datetime", "instrument"])
+
+
+def daily_indices(index):
+    """Collect actual row positions even for instrument-major TSDataSampler indices."""
+    dates = index.get_level_values("datetime")
+    groups = index.to_frame(index=False).groupby(dates, sort=True).indices
+    return list(groups.values())

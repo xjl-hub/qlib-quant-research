@@ -16,9 +16,8 @@ from qlib.data.dataset.handler import DataHandlerLP
 from qlib.log import get_module_logger
 from qlib.model.base import Model
 
+from quantlab.utils import daily_indices
 from quantlab.data.concepts import PredefinedConceptMap
-
-from .pytorch_gru_cs import daily_indices
 from .rank_loss import SoftRankICLoss
 
 

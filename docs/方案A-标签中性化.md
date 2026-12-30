@@ -4,7 +4,7 @@
 
 在模型训练阶段剔除未来收益中由行业和风格因子解释的部分，使模型专注于学习个股特异收益，验证其能否提升指数增强策略的选股能力。
 
-采用 **A1：等权截面回归（OLS）**，以原始 `CSGRU Sigmoid` 为对照实验。
+采用 **A1：等权截面回归（OLS）**，以原始 `GRU CSBatch Sigmoid` 为对照实验。
 
 ## 2. 核心原理
 
@@ -146,9 +146,9 @@ learn_processors=[
 
 ## 6. 实施范围
 
-以 [00_ie500_csgru_sigmoid.ipynb](../notebooks/00_ie500_csgru_sigmoid.ipynb) 为模板，核对并完善：
+以 [00_ie500_gru_csbatch_sigmoid.ipynb](../notebooks/00_ie500_gru_csbatch_sigmoid.ipynb) 为模板，核对并完善：
 
-`00_ie500_csgru_sigmoid_neutral.ipynb`
+`00_ie500_gru_csbatch_sigmoid_neutral.ipynb`
 
 | 模块 | 实施内容 |
 |---|---|
@@ -156,7 +156,7 @@ learn_processors=[
 | `Neutralize` | 复用当前实现 |
 | `ExposureDataLoader` | 加载行业及10个风格因子 |
 | Notebook | 配置标签中性化及评价指标 |
-| CSGRU | 保持不变 |
+| GRU CSBatch | 保持不变 |
 | SoftRankICLoss | 保持不变 |
 | EnhancedIndexingStrategy | 保持不变 |
 | 风险模型数据 | 无需重新构建 |
@@ -165,7 +165,7 @@ learn_processors=[
 
 ## 7. 实验对照
 
-| 配置 | CSGRU Sigmoid | CSGRU Sigmoid Neutral |
+| 配置 | GRU CSBatch Sigmoid | GRU CSBatch Sigmoid Neutral |
 |---|---|---|
 | 输入因子 | 42个 | 相同 |
 | 序列长度 | 60日 | 相同 |

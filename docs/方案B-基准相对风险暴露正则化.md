@@ -4,7 +4,7 @@
 
 方案 B 允许在中证 500 成分股之外选股，始终以中证 500 为风险基准。默认股票池为中证 500 当日成分股（`csi500`）。切换到 `csi_all` 后，选股范围扩大至中证全指当日成分股，风险基准保持不变。
 
-沿用 CSGRU、原始收益标签与滚动训练流程，通过连续平方惩罚降低模拟组合相对于中证 500 的行业和风格暴露偏离。
+沿用 GRU CSBatch、原始收益标签与滚动训练流程，通过连续平方惩罚降低模拟组合相对于中证 500 的行业和风格暴露偏离。
 
 ## 二、整体架构
 
@@ -28,11 +28,11 @@ $$L=1-\mathrm{SoftRankIC}(s,y)+\lambda_I\|H^Ta\|_2^2/K+\lambda_S\|X^Ta\|_2^2/M.$
 
 ## 五、代码实施
 
-在 exposure_loss.py 中计算两项损失，按行业编码聚合主动权重。CSGRU 按日更新，打乱训练日期，保留梯度裁剪。记录软秩相关、行业和风格均方偏离、总损失。早停得分为 1 减验证总损失。系数均为零时走原训练路径。
+在 exposure_loss.py 中计算两项损失，按行业编码聚合主动权重。GRU CSBatch 按日更新，打乱训练日期，保留梯度裁剪。记录软秩相关、行业和风格均方偏离、总损失。早停得分为 1 减验证总损失。系数均为零时走原训练路径。
 
 ## 六、实验参数
 
-沿用 00_ie500_csgru_sigmoid.ipynb 的模型及回测配置。初始行业系数 10，风格系数 0.1，组合温度 1.0，与软排名温度 0.1 分开。根据验证集表现和各分量梯度调整。
+沿用 00_ie500_gru_csbatch_sigmoid.ipynb 的模型及回测配置。初始行业系数 10，风格系数 0.1，组合温度 1.0，与软排名温度 0.1 分开。根据验证集表现和各分量梯度调整。
 
 ## 七、训练与组合优化的分工
 
@@ -44,9 +44,9 @@ $$L=1-\mathrm{SoftRankIC}(s,y)+\lambda_I\|H^Ta\|_2^2/K+\lambda_S\|X^Ta\|_2^2/M.$
 
 | Notebook | 实验内容 |
 |---|---|
-| `00_ie500_csgru_sigmoid.ipynb` | 原始 CSGRU 对照 |
-| `00_ie500_csgru_sigmoid_neutral.ipynb` | 收益标签中性化对照 |
-| `00_ie500_csgru_sigmoid_exposure.ipynb` | 沿用原始 CSGRU 标签处理，加入行业和风格暴露惩罚 |
+| `00_ie500_gru_csbatch_sigmoid.ipynb` | 原始 GRU CSBatch 对照 |
+| `00_ie500_gru_csbatch_sigmoid_neutral.ipynb` | 收益标签中性化对照 |
+| `00_ie500_gru_csbatch_sigmoid_exposure.ipynb` | 沿用原始 GRU CSBatch 标签处理，加入行业和风格暴露惩罚 |
 
 默认 `instruments="csi500"`，切换股票池后从头运行 Notebook。只研究风格时将行业系数设为 0。
 训练、预测和回测使用同一股票池。Qlib 原生 `EnhancedIndexingStrategy` 根据 `riskmodel_root` 读取风险数据。Notebook 按 `instruments` 选择 `data/qlib/riskmodel/csi500/` 或 `data/qlib/riskmodel/csi_all/`，两种配置均固定 `market="csi500"`、回测基准为 `SH000905`。暴露正则化实验的预测文件名包含股票池。
