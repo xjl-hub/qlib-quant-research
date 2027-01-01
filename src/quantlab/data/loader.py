@@ -1,17 +1,38 @@
 """Point-in-time research panels on the local Qlib trading calendar."""
 
+from collections.abc import Sequence
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 from qlib.data import D
 from qlib.data.data import ExpressionD
 from qlib.data.dataset.loader import DataLoader, QlibDataLoader
 
-from quantlab.utils import build_sample_index, from_qlib_symbol
+from quantlab.utils import build_sample_index, from_qlib_symbol, to_qlib_symbol
 
 from .reader import RawReader
 
 
-def _names(reader, table, field, requested):
+def _names(reader: RawReader, table: str, field: str, requested: str | Sequence[str] | None) -> list[str]:
+    """根据分区目录解析名称并检查未知项和重复项.
+
+    Parameters
+    ----------
+    reader : RawReader
+        用于定位分区并读取原始数据的读取器。
+    table : str
+        原始数据表目录名。
+    field : str
+        分区字段名，例如 factor_name。
+    requested : str, sequence of str or None
+        指定单项或多项，all 表示全部，None 表示不加载。
+
+    Returns
+    -------
+    names : list of str
+        指定顺序的有效名称，选择全部时按名称排序。
+    """
     if requested is None:
         return []
     available = {p.name.split("=", 1)[1] for p in (reader.root / table).glob(field + "=*") if p.is_dir()}
@@ -24,8 +45,27 @@ def _names(reader, table, field, requested):
     return names
 
 
-def _panel(reader, index, names, group, lag=0):
-    """Map requested keys to source keys before reading, one column at a time."""
+def _panel(reader: RawReader, index: pd.MultiIndex, names: Sequence[str], group: str, lag: int = 0) -> pd.DataFrame:
+    """按目标日期和股票对齐原始数据，支持按交易日滞后取值.
+
+    Parameters
+    ----------
+    reader : RawReader
+        用于定位分区并读取原始数据的读取器。
+    index : pd.MultiIndex
+        采样器的日期与股票索引，层名为 datetime 和 instrument，行顺序与样本一致。
+    names : sequence of str
+        按输出顺序指定的分区名称。
+    group : {"industry", "style", "feature"}
+        决定读取接口及输出列的一级分组。
+    lag : int
+        向前回溯的交易日数，默认 0 使用当日数据。
+
+    Returns
+    -------
+    panel : pd.DataFrame
+        行与 index 对齐，列为分组及名称。行业为代码，数值数据为 float32。
+    """
     calendar = pd.DatetimeIndex(D.calendar())
     sessions = calendar.get_indexer(index.get_level_values(0)) - lag
     symbols = index.get_level_values(1).unique()
@@ -56,7 +96,31 @@ def _panel(reader, index, names, group, lag=0):
 class FactorDataLoader(DataLoader):
     """Load Parquet Alpha and optional Qlib expressions on historical members."""
 
-    def __init__(self, raw_dir="data/raw", factors=None, expressions=None, factor_lag=0):
+    def __init__(
+        self,
+        raw_dir: str | Path = "data/raw",
+        factors: str | Sequence[str] | None = None,
+        expressions: dict[str, str] | None = None,
+        factor_lag: int = 0,
+    ) -> None:
+        """配置原始 Alpha 因子与 Qlib 表达式特征.
+
+        Parameters
+        ----------
+        raw_dir : str or Path
+            原始数据根目录，默认为 data/raw。
+        factors : str, sequence of str or None
+            原始因子名称，all 选择全部，None 跳过原始因子。
+        expressions : dict[str, str] or None
+            特征名到 Qlib 表达式的映射，名称不能与原始因子重复。
+        factor_lag : int
+            仅用于原始因子的非负交易日滞后数，默认 0。
+
+        Returns
+        -------
+        None
+            保存读取器和通过校验的特征配置。
+        """
         self.reader = RawReader(raw_dir)
         self.factors = _names(self.reader, "factors", "factor_name", factors)
         self.expressions = dict(expressions or {})
@@ -66,7 +130,28 @@ class FactorDataLoader(DataLoader):
             raise ValueError("factor_lag must be a nonnegative integer")
         self.factor_lag = factor_lag
 
-    def load(self, instruments=None, start_time=None, end_time=None):
+    def load(
+        self,
+        instruments: str | dict | list[str] | None = None,
+        start_time: str | pd.Timestamp | None = None,
+        end_time: str | pd.Timestamp | None = None,
+    ) -> pd.DataFrame:
+        """加载历史股票池内的因子与表达式特征，拒绝引用未来数据的表达式.
+
+        Parameters
+        ----------
+        instruments : str, dict, list of str or None
+            股票池名称或配置按历史成分取样，代码列表覆盖全部交易日，None 表示全市场。
+        start_time : str, pd.Timestamp or None
+            起始日（含），None 表示不限定起点。
+        end_time : str, pd.Timestamp or None
+            结束日（含），None 表示不限定终点。
+
+        Returns
+        -------
+        features : pd.DataFrame
+            以日期和股票为索引的特征面板，feature 分组内原始因子在前。
+        """
         index = build_sample_index(instruments, start_time, end_time)
         blocks = []
         if self.expressions:
@@ -82,29 +167,65 @@ class FactorDataLoader(DataLoader):
 
 
 class ExposureDataLoader(DataLoader):
-    """读取股票级行业、风格暴露，并生成基准指数的日频聚合行业、风格暴露。"""
+    """读取股票级行业、风格暴露，并生成基准指数的日频聚合行业、风格暴露."""
 
-    def __init__(self, raw_dir="data/raw", industry=None, style_factors=None):
-        """初始化原始数据读取器，并校验所请求的行业类别和风格因子。"""
+    def __init__(
+        self,
+        raw_dir: str | Path = "data/raw",
+        industry: str | Sequence[str] | None = None,
+        style_factors: str | Sequence[str] | None = None,
+    ) -> None:
+        """选择行业分类和风格因子，并校验数据分区.
+
+        Parameters
+        ----------
+        raw_dir : str or Path
+            原始数据根目录，默认为 data/raw。
+        industry : str, sequence of str or None
+            最多选择一种行业分类，例如 sw_l1，None 表示不加载。
+        style_factors : str, sequence of str or None
+            风格名称或列表，all 选择全部，None 表示不加载。
+
+        Returns
+        -------
+        None
+            保存读取器及所选暴露字段，至少选择一类暴露。
+        """
         # 行业和风格暴露均从同一原始数据目录读取。
         self.reader = RawReader(raw_dir)
-        requested_industry = (
-            None if isinstance(industry, (list, tuple)) and not industry else industry
-        )
+        requested_industry = None if isinstance(industry, (list, tuple)) and not industry else industry
         self.industry = _names(self.reader, "industries", "category", requested_industry)
         if len(self.industry) > 1:
             raise ValueError("ExposureDataLoader supports one industry category")
         # 将 "all" 展开为当前数据目录中实际可用的全部风格因子名称。
-        requested_styles = (
-            None if isinstance(style_factors, (list, tuple)) and not style_factors else style_factors
-        )
+        requested_styles = None if isinstance(style_factors, (list, tuple)) and not style_factors else style_factors
         self.style_factors = _names(self.reader, "style_factor_exp", "factor_name", requested_styles)
         if not self.industry and not self.style_factors:
             # 至少需要行业或风格暴露之一作为数据面板内容。
             raise ValueError("Specify industry or style_factors")
 
-    def load(self, instruments=None, start_time=None, end_time=None):
-        """按股票池和日期范围读取个股级原始暴露面板。"""
+    def load(
+        self,
+        instruments: str | dict | list[str] | None = None,
+        start_time: str | pd.Timestamp | None = None,
+        end_time: str | pd.Timestamp | None = None,
+    ) -> pd.DataFrame:
+        """按历史股票池加载未经填补的个股暴露.
+
+        Parameters
+        ----------
+        instruments : str, dict, list of str or None
+            股票池名称或配置按历史成分取样，代码列表覆盖全部交易日，None 表示全市场。
+        start_time : str, pd.Timestamp or None
+            起始日（含），None 表示不限定起点。
+        end_time : str, pd.Timestamp or None
+            结束日（含），None 表示不限定终点。
+
+        Returns
+        -------
+        exposures : pd.DataFrame
+            以日期和股票为索引的面板，列按 industry 和 style 分组。
+        """
         # 使用 Qlib 日历和股票池生成需要加载的 (日期, 股票) 键。
         index = build_sample_index(instruments, start_time, end_time)
         parts = []
@@ -114,8 +235,25 @@ class ExposureDataLoader(DataLoader):
             parts.append(_panel(self.reader, index, self.style_factors, "style"))
         return pd.concat(parts, axis=1)
 
-    def load_benchmark_exposures(self, benchmark, start_time=None, end_time=None):
-        """读取并按日汇总基准暴露；benchmark 使用 Qlib 指数代码，如 ``SH000905``。"""
+    def load_benchmark_exposures(
+        self, benchmark: str, start_time: str | pd.Timestamp | None = None, end_time: str | pd.Timestamp | None = None
+    ) -> pd.DataFrame:
+        """按日归一化完整基准权重，用基准成分股当日中位数填补风格缺失后汇总.
+
+        Parameters
+        ----------
+        benchmark : str
+            基准指数的 Qlib 代码，例如 SH000905。
+        start_time : str, pd.Timestamp or None
+            起始日（含），None 表示不限定起点。
+        end_time : str, pd.Timestamp or None
+            结束日（含），None 表示不限定终点。
+
+        Returns
+        -------
+        targets : pd.DataFrame
+            以交易日为索引，industry 列为各行业权重小数，style 列为风格加权均值。
+        """
         # 基准目标同时需要行业和风格数据，缺少任一配置都无法组成完整目标。
         if not self.industry or not self.style_factors:
             raise ValueError("Benchmark exposures require industry and style factors")
@@ -134,9 +272,7 @@ class ExposureDataLoader(DataLoader):
         # 成分股代码转换为 Qlib 格式，以便和暴露面板的股票索引一致。
         components["instrument"] = components["symbol"].map(to_qlib_symbol)
         # 用日期和股票组成唯一键，并把百分数权重转换为小数。
-        weights = components.set_index(
-            ["datetime", "instrument"], verify_integrity=True
-        ).weight / 100
+        weights = components.set_index(["datetime", "instrument"], verify_integrity=True).weight / 100
         # 只读取基准成分股对应日期的行业与风格暴露。
         panel = pd.concat(
             [
@@ -189,15 +325,10 @@ class ExposureDataLoader(DataLoader):
             .unstack(fill_value=0)
             .astype(np.float32)
         )
-        industry_targets.columns = pd.MultiIndex.from_product(
-            [["industry"], industry_targets.columns]
-        )
+        industry_targets.columns = pd.MultiIndex.from_product([["industry"], industry_targets.columns])
         # 风格目标为每个因子按基准权重计算的日频加权平均值。
         style_targets = (
-            styles.mul(benchmark_weights, axis=0)
-            .groupby(level="datetime", sort=True)
-            .sum()
-            .astype(np.float32)
+            styles.mul(benchmark_weights, axis=0).groupby(level="datetime", sort=True).sum().astype(np.float32)
         )
         # 标记列所属类型，便于调用方按 industry/style 分别取目标。
         style_targets.columns = pd.MultiIndex.from_product([["style"], style_targets.columns])
