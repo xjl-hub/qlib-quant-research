@@ -80,6 +80,9 @@ class Neutralize(Processor):
                 groups.setdefault(mask.tobytes(), []).append(j)
             for cols in groups.values():
                 keep = masks[:, cols[0]]
+                if not keep.any():
+                    # 整组当日无有效观测，残差为 NaN，无需估计。
+                    continue
                 design = x[keep]
                 if codes is not None:
                     dummy = pd.get_dummies(codes.iloc[rows[keep]], drop_first=True, dtype=float)
