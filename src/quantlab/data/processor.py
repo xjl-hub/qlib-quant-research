@@ -60,46 +60,70 @@ class Neutralize(Processor):
             raise ValueError("Specify at least one control")
 
     def __call__(self, df):
+        """按交易日横截面回归中性化，写回残差。
+
+        一个因子在某日的**有效样本** = 该因子当日有值 且 风格值齐全 且 行业代码非空的股票。
+        有效样本逐行完全相同的因子合并成一组，共用一次最小二乘（同一样本 ⇒ 同一设计矩阵）。
+
+        估不出参数的组（有效样本数不多于参数个数，或行业哑变量造成共线）整组放弃，
+        对应位置的残差保持 NaN；完全没有有效样本的组不算异常，也不计数。
+        """
         group_cols = get_group_columns(df, self.fields_group)
         factors = df[group_cols]
-        result = np.full(factors.shape, np.nan, dtype=np.float32)
         styles = df["style"][self.style_factors] if self.style_factors else None
-        codes = df["industry", self.industry] if self.industry else None
-        skipped = 0
-        for rows in df.groupby(level="datetime", sort=False).indices.values():
-            y = factors.iloc[rows].to_numpy(dtype=float)
-            x = np.ones((len(rows), 1))
+        industrys = df["industry", self.industry] if self.industry else None
+
+        result = np.full(factors.shape, np.nan, dtype=np.float32)
+        insufficient = 0
+
+        # 按交易日切分：date_rows 是当日样本在 df 里的行位置
+        for date_rows in df.groupby(level="datetime", sort=False).indices.values():
+            # 当日因子值 (当日股票数 × 因子数)，缺失为 NaN
+            y = factors.iloc[date_rows].to_numpy(dtype=float)
+
+            # 控制变量：常数项 + 风格因子，所有因子共用
+            X = np.ones((len(date_rows), 1))
             if styles is not None:
-                x = np.column_stack([x, styles.iloc[rows].to_numpy(dtype=float)])
-            valid = np.isfinite(x).all(axis=1)
-            if codes is not None:
-                valid &= codes.iloc[rows].notna().to_numpy()
-            masks = np.isfinite(y) & valid[:, None]
+                X = np.column_stack([X, styles.iloc[date_rows].to_numpy(dtype=float)])
+
+            # 有效样本掩码 (当日股票数 × 因子数)：因子自身有值 且 控制变量齐全
+            valid = np.isfinite(y) & np.isfinite(X).all(axis=1, keepdims=True)
+            if industrys is not None:
+                valid &= industrys.iloc[date_rows].notna().to_numpy()[:, None]
+
+            # 有效样本逐行相同的因子归为一组，共用一个设计矩阵
             groups = {}
-            for j, mask in enumerate(masks.T):
-                groups.setdefault(mask.tobytes(), []).append(j)
-            for cols in groups.values():
-                keep = masks[:, cols[0]]
-                if not keep.any():
-                    # 整组当日无有效观测，残差为 NaN，无需估计。
+            for j in range(valid.shape[1]):
+                groups.setdefault(valid[:, j].tobytes(), []).append(j)
+
+            for group in groups.values():
+                used = valid[:, group[0]]  # 同组各列有效样本一致，取第一列代表
+                n = int(used.sum())
+                if n == 0:  # 当日完全没有有效样本：残差保持 NaN，不算样本不足
                     continue
-                design = x[keep]
-                if codes is not None:
-                    dummy = pd.get_dummies(codes.iloc[rows[keep]], drop_first=True, dtype=float)
-                    design = np.column_stack([design, dummy])
-                if len(design) <= design.shape[1]:
-                    skipped += 1
+
+                X_group = X[used]
+                if industrys is not None:
+                    dummy = pd.get_dummies(industrys.iloc[date_rows[used]], drop_first=True, dtype=float)
+                    X_group = np.column_stack([X_group, dummy])  # 行业哑变量，drop_first 防与常数项共线
+                p = X_group.shape[1]
+                if n <= p:  # 样本数不多于参数个数，估不出来
+                    insufficient += 1
                     continue
-                values = y[keep][:, cols]
-                coef, _, rank, _ = np.linalg.lstsq(design, values, rcond=None)
-                if rank < design.shape[1]:
-                    skipped += 1
+
+                Y = y[used][:, group]  # 组内所有因子的观测 (有效股票数 × 组内因子数)
+                coef, _, rank, _ = np.linalg.lstsq(X_group, Y, rcond=None)
+                if rank < p:  # 设计矩阵共线，例如某行业只剩一只票
+                    insufficient += 1
                     continue
-                result[np.ix_(rows[keep], cols)] = values - design @ coef
-        if skipped:
+
+                result[np.ix_(date_rows[used], group)] = Y - X_group @ coef
+
+        if insufficient:
             warnings.warn(
-                f"Insufficient observations or rank in {skipped} regression groups", RuntimeWarning, stacklevel=2
+                f"Insufficient observations or rank in {insufficient} regression groups", RuntimeWarning, stacklevel=2
             )
+
         df[group_cols] = pd.DataFrame(result, index=df.index, columns=factors.columns)
         return df
 
