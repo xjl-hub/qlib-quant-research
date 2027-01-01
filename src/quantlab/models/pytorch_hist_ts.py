@@ -19,7 +19,7 @@ from qlib.model.base import Model
 from quantlab.utils import daily_indices
 from quantlab.data.concepts import PredefinedConceptMap
 from .pytorch_att_gru_ts import AttentionGRUModel
-from .rank_loss import SoftRankICLoss
+from .losses import SoftRankICLoss
 
 
 class HIST(Model):

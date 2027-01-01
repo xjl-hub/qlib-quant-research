@@ -1,4 +1,4 @@
-"""可微的 Spearman 排序（Rank IC）损失定义。对传入的整批样本计算秩相关，并返回一个标量。"""
+"""Custom loss functions used by quantlab models."""
 
 import torch
 from torch import nn

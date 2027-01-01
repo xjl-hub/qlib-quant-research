@@ -5,6 +5,14 @@ from .icir_weight import ICIRWeightModel
 from .pytorch_att_gru_ts import AttentionGRU, AttentionGRUModel
 from .pytorch_gru_ts import GRU
 from .pytorch_hist_ts import HIST
-from .rank_loss import SoftRankICLoss
+from .losses import SoftRankICLoss
 
-__all__ = ["AttentionGRU", "AttentionGRUModel", "GRU", "HIST", "EqualWeightModel", "ICIRWeightModel", "SoftRankICLoss"]
+__all__ = [
+    "AttentionGRU",
+    "AttentionGRUModel",
+    "GRU",
+    "HIST",
+    "EqualWeightModel",
+    "ICIRWeightModel",
+    "SoftRankICLoss",
+]

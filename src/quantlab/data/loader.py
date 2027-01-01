@@ -6,7 +6,7 @@ from qlib.data import D
 from qlib.data.data import ExpressionD
 from qlib.data.dataset.loader import DataLoader, QlibDataLoader
 
-from quantlab.utils import build_sample_index, from_qlib_symbol, to_qlib_symbol
+from quantlab.utils import build_sample_index, from_qlib_symbol
 
 from .reader import RawReader
 
@@ -118,7 +118,7 @@ class ExposureDataLoader(DataLoader):
         """读取并按日汇总基准暴露；benchmark 使用 Qlib 指数代码，如 ``SH000905``。"""
         # 基准目标同时需要行业和风格数据，缺少任一配置都无法组成完整目标。
         if not self.industry or not self.style_factors:
-            raise ValueError("Benchmark-relative exposures require industry and style factors")
+            raise ValueError("Benchmark exposures require industry and style factors")
 
         # RawReader 使用带市场后缀的原始代码，将 Qlib 指数代码转换为原始数据格式。
         benchmark_symbol = from_qlib_symbol(benchmark)
