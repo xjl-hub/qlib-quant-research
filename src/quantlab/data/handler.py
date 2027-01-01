@@ -82,12 +82,12 @@ class FactorDataHandler(DataHandlerLP):
                 if isinstance(processor, DropnaLabel) or getattr(processor, "fields_group", None) == "label":
                     raise ValueError("Label processor requires labels")
 
-        available_industry = exposure.industry if exposure else None
+        available_industry = set(exposure.industry) if exposure else set()
         available_styles = set(exposure.style_factors) if exposure else set()
         for processor in pipeline:
             if isinstance(processor, DropAuxiliary):
                 if "industry" in processor.groups:
-                    available_industry = None
+                    available_industry.clear()
                 if "style" in processor.groups:
                     available_styles.clear()
                 continue
@@ -95,7 +95,7 @@ class FactorDataHandler(DataHandlerLP):
             if not isinstance(processor, Neutralize):
                 continue
 
-            industry_ok = not processor.industry or processor.industry == available_industry
+            industry_ok = not processor.industry or processor.industry in available_industry
             style_ok = available_styles.issuperset(processor.style_factors)
             if not (industry_ok and style_ok):
                 raise ValueError("Neutralize requires matching industry and style columns before DropAuxiliary")
