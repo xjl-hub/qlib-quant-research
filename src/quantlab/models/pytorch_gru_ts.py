@@ -5,32 +5,32 @@ from pathlib import Path
 from typing import Self
 
 import numpy as np
-import pandas as pd
 import torch
 from qlib.contrib.model.pytorch_gru_ts import GRU as QlibGRU
 from qlib.data.dataset import TSDataSampler, TSDatasetH
 
 from quantlab.utils import daily_indices
+
 from .losses import SoftRankICLoss
 
 
 class GRU(QlibGRU):
-    """Use batch_size only at inference. Shuffle dates, never stocks across dates."""
+    """按交易日截面训练 GRU，默认使用 Rank IC 损失，batch_size 仅用于推理."""
 
     def __init__(
         self,
-        loss: str = "sigmoid",
+        loss: str = "rankic",
         temperature: float = 0.1,
-        **kwargs: object
+        **kwargs: object,
     ) -> None:
-        """初始化按交易日截面训练的 GRU，两个惩罚系数均为零时沿用原损失.
+        """初始化按交易日截面训练的 GRU 和对应损失.
 
         Parameters
         ----------
-        loss : {"sigmoid", "neural_sort", "mse"}
-            基础损失，暴露惩罚只支持前两种排序损失。
+        loss : {"rankic", "mse"}
+            损失类型，默认使用基于 Sigmoid 软排名的 Rank IC。
         temperature : float
-            软排名的有限正温度，越小越接近离散排名。
+            Rank IC 软排名的有限正温度，越小越接近离散排名。
         **kwargs : dict
             传给 Qlib GRU 的网络结构、设备、优化器及训练参数。
 
@@ -39,10 +39,12 @@ class GRU(QlibGRU):
         None
             初始化模型、优化器和损失配置。
         """
+        if loss not in ("mse", "rankic"):
+            raise ValueError(f"Unknown loss {loss!r}; expected 'mse' or 'rankic'")
         super().__init__(loss=loss, **kwargs)
         if self.n_epochs < 1:
             raise ValueError("n_epochs must be positive")
-        self.criterion = torch.nn.MSELoss() if loss == "mse" else SoftRankICLoss(loss, temperature)
+        self.criterion = torch.nn.MSELoss() if loss == "mse" else SoftRankICLoss(temperature=temperature)
 
     def loss_fn(
         self,
@@ -70,12 +72,7 @@ class GRU(QlibGRU):
             raise ValueError("Weighted ranks are not supported")
         return self.criterion(pred, label)
 
-    def _epoch(
-        self,
-        sampler: TSDataSampler,
-        groups: list[np.ndarray],
-        training: bool
-    ) -> float:
+    def _epoch(self, sampler: TSDataSampler, groups: list[np.ndarray], training: bool) -> float:
         """遍历一轮每日截面，训练时打乱日期并更新模型，验证时关闭梯度.
 
         Parameters
@@ -172,7 +169,7 @@ class GRU(QlibGRU):
             history["train"].append(train)
             history["valid"].append(valid)
             self.logger.info("Epoch %d score train %.6f valid %.6f", epoch, train, valid)
-            # 开启正则化时，早停比较软秩相关系数减去两项加权惩罚后的验证得分。
+            # 早停比较验证集的平均 SoftRankIC 或负均方误差。
             if valid > best:
                 best, best_epoch = valid, epoch
                 state = deepcopy(self.GRU_model.state_dict())
@@ -185,4 +182,3 @@ class GRU(QlibGRU):
             torch.save(state, save_path)
         self.fitted = True
         return self
-

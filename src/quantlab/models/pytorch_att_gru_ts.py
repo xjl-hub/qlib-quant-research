@@ -35,9 +35,18 @@ class AttentionGRUModel(nn.Module):
     """
 
     def __init__(
-        self, d_feat=6, hidden_size=64, num_layers=2, dropout=0.0, *, use_prediction=True,
-        attention_size=None, attention_dropout=0.0, attention_temperature=1.0,
-        attention_fusion="residual", attention_scale=0.1,
+        self,
+        d_feat=6,
+        hidden_size=64,
+        num_layers=2,
+        dropout=0.0,
+        *,
+        use_prediction=True,
+        attention_size=None,
+        attention_dropout=0.0,
+        attention_temperature=1.0,
+        attention_fusion="residual",
+        attention_scale=0.1,
     ):
         super().__init__()
         size = hidden_size if attention_size is None else attention_size
@@ -119,20 +128,37 @@ class AttentionGRUModel(nn.Module):
 
 
 class AttentionGRU(GRU):
-    """复用项目 GRU 的截面训练、风险约束和 Qlib 预测接口。"""
+    """复用 GRU 的截面训练与损失配置，默认采用 Rank IC 损失.
+
+    loss 选择 rankic 或 mse。
+    Rank IC 使用 Sigmoid 软排名。
+    """
 
     def __init__(
-        self, d_feat=6, hidden_size=64, num_layers=2, dropout=0.0, *,
-        attention_size=None, attention_dropout=0.0, attention_temperature=1.0,
-        attention_fusion="residual", attention_scale=0.1, **kwargs,
+        self,
+        d_feat=6,
+        hidden_size=64,
+        num_layers=2,
+        dropout=0.0,
+        *,
+        attention_size=None,
+        attention_dropout=0.0,
+        attention_temperature=1.0,
+        attention_fusion="residual",
+        attention_scale=0.1,
+        **kwargs,
     ):
-        super().__init__(d_feat=d_feat, hidden_size=hidden_size, num_layers=num_layers,
-                         dropout=dropout, **kwargs)
+        super().__init__(d_feat=d_feat, hidden_size=hidden_size, num_layers=num_layers, dropout=dropout, **kwargs)
         # 替换原 GRU 模型为带注意力的 GRU 模型，保留原有训练和预测接口。
         self.GRU_model = AttentionGRUModel(
-            d_feat, hidden_size, num_layers, dropout,
-            attention_size=attention_size, attention_dropout=attention_dropout,
-            attention_temperature=attention_temperature, attention_fusion=attention_fusion,
+            d_feat,
+            hidden_size,
+            num_layers,
+            dropout,
+            attention_size=attention_size,
+            attention_dropout=attention_dropout,
+            attention_temperature=attention_temperature,
+            attention_fusion=attention_fusion,
             attention_scale=attention_scale,
         ).to(self.device)
         # Qlib 父类已为普通 GRU 创建优化器，替换网络后须重新绑定参数。

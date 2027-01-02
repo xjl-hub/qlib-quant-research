@@ -1,10 +1,11 @@
-"""HIST 时间序列版本。
+"""HIST 时间序列版本.
 
 实现框架参考 Qlib 的 pytorch_gru.py / pytorch_gru_ts.py，
 模型结构参考 qlib.contrib.model.pytorch_hist.HISTModel，
 并适配当前项目的 TSDatasetH、行业与风格预定义概念矩阵和排序损失。
 """
 
+from collections.abc import Collection
 from copy import deepcopy
 from pathlib import Path
 
@@ -23,39 +24,105 @@ from .losses import SoftRankICLoss
 
 
 class HIST(Model):
-    """参考 pytorch_gru_ts.py 的 Qlib 模型接口，实现 HIST 的按日横截面训练。"""
+    """参考 pytorch_gru_ts.py 的 Qlib 模型接口，实现 HIST 的按日横截面训练."""
 
     def __init__(
         self,
-        d_feat=42,
-        hidden_size=64,
-        num_layers=2,
-        dropout=0.0,
-        n_epochs=30,
-        lr=0.001,
-        metric="",
-        batch_size=2000,
-        early_stop=5,
-        loss="mse",
-        temperature=0.1,
-        base_model="GRU",
-        model_path=None,
-        optimizer="adam",
-        GPU=-1,
-        n_jobs=0,
-        seed=None,
-        raw_dir="data/raw",
-        industry="sw_l1",
-        stock2concept=None,
-        stock_index=None,
-        style_factors=None,
-        attention_size=None,
-        attention_dropout=0.0,
-        attention_temperature=1.0,
-        attention_fusion="residual",
-        attention_scale=0.1,
-        **kwargs,
-    ):
+        d_feat: int = 42,
+        hidden_size: int = 64,
+        num_layers: int = 2,
+        dropout: float = 0.0,
+        n_epochs: int = 30,
+        lr: float = 0.001,
+        metric: str = "",
+        batch_size: int = 2000,
+        early_stop: int = 5,
+        loss: str = "mse",
+        temperature: float = 0.1,
+        base_model: str = "GRU",
+        model_path: str | Path | None = None,
+        optimizer: str = "adam",
+        GPU: int = -1,
+        n_jobs: int = 0,
+        seed: int | None = None,
+        raw_dir: str | Path = "data/raw",
+        industry: str = "sw_l1",
+        stock2concept: str | Path | None = None,
+        stock_index: str | Path | None = None,
+        style_factors: str | Collection[str] | None = None,
+        attention_size: int | None = None,
+        attention_dropout: float = 0.0,
+        attention_temperature: float = 1.0,
+        attention_fusion: str = "residual",
+        attention_scale: float = 0.1,
+        **kwargs: object,
+    ) -> None:
+        """初始化 HIST 的时序编码器、概念数据、优化器和截面损失.
+
+        Parameters
+        ----------
+        d_feat : int
+            每个时间步的因子数。
+        hidden_size : int
+            时序编码器的隐藏维度。
+        num_layers : int
+            时序编码器的循环层数。
+        dropout : float
+            循环层间的丢弃概率。
+        n_epochs : int
+            最大训练轮数。
+        lr : float
+            优化器学习率。
+        metric : {"", "loss", "ic"}
+            验证指标。空字符串与 loss 均使用负损失，ic 使用 Pearson 相关系数。
+        batch_size : int
+            保留的 Qlib 配置参数，训练按交易日整体处理。
+        early_stop : int
+            验证得分无改善时允许继续训练的轮数。
+        loss : {"mse", "rankic"}
+            损失类型，默认使用 MSE。Rank IC 使用 Sigmoid 软排名。
+        temperature : float
+            Rank IC 软排名的有限正温度，越小越接近离散排名。
+        base_model : str
+            时序编码器类型。
+        model_path : str, Path or None
+            训练开始时加载的网络参数文件。
+        optimizer : {"adam", "gd"}
+            参数优化算法，gd 使用 SGD。
+        GPU : int
+            CUDA 设备编号。负值或 CUDA 不可用时使用 CPU。
+        n_jobs : int
+            保留的 Qlib 并行配置参数。
+        seed : int or None
+            NumPy 和 PyTorch 的随机种子。
+        raw_dir : str or Path
+            动态概念数据的根目录。
+        industry : str
+            动态概念使用的行业分类。
+        stock2concept : str, Path or None
+            静态概念矩阵文件，行按 stock_index 对齐，列对应概念。
+        stock_index : str, Path or None
+            股票代码到静态概念矩阵行号的映射文件，与 stock2concept 一并设置。
+        style_factors : str, collection of str or None
+            动态概念追加的风格因子名称，all 表示全部。
+        attention_size : int or None
+            注意力投影维度，省略时使用隐藏维度。
+        attention_dropout : float
+            时间注意力权重的丢弃概率。
+        attention_temperature : float
+            时间注意力 Softmax 的有限正温度。
+        attention_fusion : {"residual", "gate", "replace"}
+            历史上下文和末步隐藏状态的融合方式。
+        attention_scale : float
+            残差融合中历史上下文的缩放系数。
+        **kwargs : object
+            保留的额外 Qlib 配置参数。
+
+        Returns
+        -------
+        None
+            初始化模型状态。
+        """
         self.logger = get_module_logger("HIST")
         self.logger.info("HIST pytorch time-series version...")
         self.d_feat = d_feat
@@ -75,8 +142,8 @@ class HIST(Model):
         self.device = torch.device(f"cuda:{GPU}" if torch.cuda.is_available() and GPU >= 0 else "cpu")
         self.n_jobs = n_jobs
         self.seed = seed
-        if self.loss not in ("mse", "sigmoid", "neural_sort"):
-            raise ValueError(f"unknown loss `{self.loss}`")
+        if self.loss not in ("mse", "rankic"):
+            raise ValueError(f"Unknown loss {self.loss!r}; expected 'mse' or 'rankic'")
         if n_epochs < 1:
             raise ValueError("n_epochs must be positive")
 
@@ -96,9 +163,7 @@ class HIST(Model):
             attention_fusion=attention_fusion,
             attention_scale=attention_scale,
         ).to(self.device)
-        self.criterion = (
-            nn.MSELoss() if loss == "mse" else SoftRankICLoss(method=loss, temperature=temperature)
-        )
+        self.criterion = nn.MSELoss() if self.loss == "mse" else SoftRankICLoss(temperature=temperature)
         if self.optimizer == "adam":
             self.train_optimizer = torch.optim.Adam(self.HIST_model.parameters(), lr=self.lr)
         elif self.optimizer == "gd":
@@ -270,17 +335,31 @@ class HIST(Model):
 
 
 class HISTModel(nn.Module):
-    """ 完整 HIST 网络的各层和计算逻辑。"""
+    """完整 HIST 网络的各层和计算逻辑。"""
 
-    def __init__(self, d_feat=6, hidden_size=64, num_layers=2, dropout=0.0, base_model="GRU",
-                 attention_size=None, attention_dropout=0.0, attention_temperature=1.0,
-                 attention_fusion="residual", attention_scale=0.1):
+    def __init__(
+        self,
+        d_feat=6,
+        hidden_size=64,
+        num_layers=2,
+        dropout=0.0,
+        base_model="GRU",
+        attention_size=None,
+        attention_dropout=0.0,
+        attention_temperature=1.0,
+        attention_fusion="residual",
+        attention_scale=0.1,
+    ):
         super().__init__()
         self.d_feat = d_feat
         self.hidden_size = hidden_size
         if base_model == "AttentionGRU":
             self.rnn = AttentionGRUModel(
-                d_feat, hidden_size, num_layers, dropout, use_prediction=False,
+                d_feat,
+                hidden_size,
+                num_layers,
+                dropout,
+                use_prediction=False,
                 attention_size=attention_size,
                 attention_dropout=attention_dropout,
                 attention_temperature=attention_temperature,
@@ -343,15 +422,15 @@ class HISTModel(nn.Module):
         return xy / (x_norm.mm(y_norm.T) + 1e-6)
 
     def forward(self, x, concept_matrix, *, return_components=False):
-        """ 
+        """
         HIST 网络的前向计算逻辑
-       
+
         1.GRU 编码个股时序 → x_hidden
         2.预定义概念分支：用行业矩阵聚合同行业股票 → 按相似度回传行业信息 → e_shared_back 和 output_es
         3.隐式概念分支：在剔除行业信息后，找每只股票最相似的另一只股票 → 构造稀疏邻居图 → 聚合同类股票信息 → i_shared_back 和 output_is
         4.个股残差分支：原始表示减去两个共享信息 → output_indi
         5.三路相加 → fc_out → 预测收益
-        
+
         """
         # TSDatasetH 已给出 [N, T, F]；同时兼容原生 DatasetH 的 [N, F*T] 输入。
         if x.dim() == 2:
@@ -411,18 +490,14 @@ class HISTModel(nn.Module):
         i_stock_to_concept = self.cal_cos_similarity(i_shared_info, hidden)
         dim = i_stock_to_concept.shape[0]
         diag = i_stock_to_concept.diagonal(0)
-        i_stock_to_concept = i_stock_to_concept * (
-            torch.ones(dim, dim, device=device) - torch.eye(dim, device=device)
-        )
+        i_stock_to_concept = i_stock_to_concept * (torch.ones(dim, dim, device=device) - torch.eye(dim, device=device))
         row = torch.linspace(0, dim - 1, dim, device=device).long()
         column = i_stock_to_concept.max(1)[1].long()
         value = i_stock_to_concept.max(1)[0]
         i_stock_to_concept[row, column] = 10
         i_stock_to_concept[i_stock_to_concept != 10] = 0
         i_stock_to_concept[row, column] = value
-        i_stock_to_concept = i_stock_to_concept + torch.diag_embed(
-            (i_stock_to_concept.sum(0) != 0).float() * diag
-        )
+        i_stock_to_concept = i_stock_to_concept + torch.diag_embed((i_stock_to_concept.sum(0) != 0).float() * diag)
         # 2.3、聚合隐式概念信息
         # 每只股票得到其与其他股票的相似度加权平均表示 hidden
         hidden = torch.t(i_shared_info).mm(i_stock_to_concept).t()
@@ -452,6 +527,8 @@ class HISTModel(nn.Module):
         if not return_components:
             return score
         # 共享预测头的偏置只计一次，三个分支使用同一组已训练的权重。
-        parts = [nn.functional.linear(branch, self.fc_out.weight).squeeze(-1)
-                 for branch in (output_es, output_is, output_indi)]
+        parts = [
+            nn.functional.linear(branch, self.fc_out.weight).squeeze(-1)
+            for branch in (output_es, output_is, output_indi)
+        ]
         return torch.stack([score, *parts, self.fc_out.bias.expand_as(score)], dim=1)

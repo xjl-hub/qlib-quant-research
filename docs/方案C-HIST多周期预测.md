@@ -70,7 +70,7 @@ task:
       hidden_size: 42
       num_layers: 2
       horizons: [1, 5, 20]
-      loss: sigmoid
+      loss: rankic
       temperature: 0.1
       loss_weights: [0.25, 0.50, 0.25]
       score_weights: [0.20, 0.50, 0.30]
