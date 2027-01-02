@@ -52,7 +52,7 @@ flowchart TD
 
 ```text
 qlib-quant-research/
-├── configs/experiments/       # ICIR、LightGBM、原生 GRU（MSE）命令行配置
+├── configs/experiments/       # ICIR 与截面 GRU（Rank IC）命令行配置
 ├── notebooks/                 # 基线、Rank IC 对照、指数增强及模型扩展实验
 ├── scripts/
 │   ├── build_qlib_data.py     # 构建与校验行情库、按股票池构建风险数据
@@ -79,13 +79,19 @@ qlib-quant-research/
 
 | 研究方向 | Notebook | 命令行配置 |
 | --- | --- | --- |
-| ICIR 加权基线 | [ICIR 因子加权](notebooks/01_icir.ipynb) | [icir_weight.yaml](configs/experiments/icir_weight.yaml) |
-| Rank IC 对照 | [原生 GRU](notebooks/03_gru_rankic.ipynb)、[截面 GRU](notebooks/03_gru_csbatch_rankic.ipynb) | — |
-| MSE 对照 | [原生 GRU](notebooks/03_gru_mse.ipynb)、[截面 GRU](notebooks/03_gru_csbatch_mse.ipynb) | [gru.yaml](configs/experiments/gru.yaml) |
-| 树模型 | [LightGBM](notebooks/02_lightgbm.ipynb) | [lightgbm.yaml](configs/experiments/lightgbm.yaml) |
+| ICIR 加权基线 | [ICIR 因子加权](notebooks/01_icir.ipynb) | [icir.yaml](configs/experiments/icir.yaml) |
+| Rank IC 对照 | [原生 GRU](notebooks/03_gru_rankic.ipynb)、[截面 GRU](notebooks/03_gru_csbatch_rankic.ipynb) | [gru.yaml](configs/experiments/gru.yaml) |
+| MSE 对照 | [原生 GRU](notebooks/03_gru_mse.ipynb)、[截面 GRU](notebooks/03_gru_csbatch_mse.ipynb) | — |
+| 树模型 | [LightGBM](notebooks/02_lightgbm.ipynb) | — |
 | 指数增强 | [ICIR](notebooks/00_ie500_icir.ipynb)、[截面 GRU](notebooks/00_ie500_gru_csbatch_rankic.ipynb)、[AttentionGRU](notebooks/00_ie500_att_gru_csbatch_rankic.ipynb) | — |
 | 标签中性化 | [截面 GRU](notebooks/00_ie500_gru_csbatch_rankic_neutral.ipynb) | — |
 | HIST 概念对照 | [行业概念](notebooks/00_ie500_hist_ind_rankic.ipynb)、[行业与风格概念](notebooks/00_ie500_hist_ind_style_rankic.ipynb) | — |
+
+命令行的两组实验默认各训练一次，使用同一套中证 500 股票池、标签、样本区间和回测配置。
+
+```powershell
+python scripts/run_experiment.py --config configs/experiments/icir.yaml configs/experiments/gru.yaml
+```
 
 ## 作者与许可证
 

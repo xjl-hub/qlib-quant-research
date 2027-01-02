@@ -11,4 +11,4 @@ RUN --mount=type=cache,target=/var/cache/apt/archives,sharing=locked \
 COPY . .
 RUN --mount=type=cache,target=/root/.cache/pip python -m pip install --timeout 120 -e . && \
     python -m pip check
-CMD ["python", "scripts/run_experiment.py", "--config", "configs/experiments/icir_weight.yaml"]
+CMD ["python", "scripts/run_experiment.py", "--config", "configs/experiments/icir.yaml"]
