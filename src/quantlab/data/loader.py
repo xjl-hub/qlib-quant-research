@@ -167,12 +167,12 @@ class FactorDataLoader(DataLoader):
 
 
 class ExposureDataLoader(DataLoader):
-    """按股票日期键加载原始行业和风格暴露."""
+    """加载行业独热编码和填补后的风格暴露."""
 
     def __init__(
         self,
         raw_dir: str | Path = "data/raw",
-        industry: str | Sequence[str] | None = None,
+        industry_factors: str | Sequence[str] | None = None,
         style_factors: str | Sequence[str] | None = None,
     ) -> None:
         """选择行业分类和风格因子，并校验数据分区.
@@ -181,8 +181,9 @@ class ExposureDataLoader(DataLoader):
         ----------
         raw_dir : str or Path
             原始数据根目录，默认为 data/raw。
-        industry : str, sequence of str or None
-            最多选择一种行业分类，例如 sw_l1，None 表示不加载。
+        industry_factors : str, sequence of str or None
+            分类名（如 sw_l1）按当期代码排序展开。
+            代码序列从 sw_l1 按指定顺序选列，未选行业对应全零行。None 或空序列表示不加载。
         style_factors : str, sequence of str or None
             风格名称或列表，all 选择全部，None 表示不加载。
 
@@ -193,8 +194,13 @@ class ExposureDataLoader(DataLoader):
         """
         # 行业和风格暴露均从同一原始数据目录读取。
         self.reader = RawReader(raw_dir)
-        requested_industry = None if isinstance(industry, (list, tuple)) and not industry else industry
-        self.industry = _names(self.reader, "industries", "category", requested_industry)
+        if isinstance(industry_factors, str):
+            category = industry_factors
+            self.industry_factors = None
+        else:
+            category = "sw_l1" if industry_factors else None
+            self.industry_factors = industry_factors
+        self.industry = _names(self.reader, "industries", "category", category)
         if len(self.industry) > 1:
             raise ValueError("ExposureDataLoader supports one industry category")
         # 将 "all" 展开为当前数据目录中实际可用的全部风格因子名称。
@@ -212,7 +218,7 @@ class ExposureDataLoader(DataLoader):
         *,
         index: pd.MultiIndex | None = None,
     ) -> pd.DataFrame:
-        """加载未经填补的个股暴露.
+        """生成个股暴露矩阵，按本次加载的每日截面中位数填补风格缺失值.
 
         Parameters
         ----------
@@ -229,15 +235,27 @@ class ExposureDataLoader(DataLoader):
         Returns
         -------
         exposures : pd.DataFrame
-            按目标股票日期键排列的原始面板，列按 industry 和 style 分组。
+            按目标键排列的 float32 矩阵，行业独热列在前，风格列保留原始单位。
         """
         if index is None:
             index = build_sample_index(instruments, start_time, end_time)
         parts = []
         if self.industry:
-            parts.append(_panel(self.reader, index, self.industry, "industry"))
+            codes = _panel(self.reader, index, self.industry, "industry").iloc[:, 0]
+            if codes.isna().any():
+                raise ValueError("Missing industry classification")
+            categories = pd.Categorical(codes, categories=self.industry_factors)
+            industry = pd.get_dummies(categories, dtype=np.float32)
+            industry.index = index
+            industry.columns = pd.MultiIndex.from_product([["industry"], industry.columns])
+            parts.append(industry)
         if self.style_factors:
-            parts.append(_panel(self.reader, index, self.style_factors, "style"))
+            styles = _panel(self.reader, index, self.style_factors, "style")
+            styles = styles.where(np.isfinite(styles))
+            styles = styles.fillna(styles.groupby(level="datetime").transform("median"))
+            if not np.isfinite(styles.to_numpy()).all():
+                raise ValueError("Missing style exposure after daily median fill")
+            parts.append(styles.astype(np.float32, copy=False))
         return pd.concat(parts, axis=1)
 
 
