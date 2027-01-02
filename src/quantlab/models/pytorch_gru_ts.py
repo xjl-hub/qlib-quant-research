@@ -1,10 +1,14 @@
 """Cross-sectional training for Qlib's per-instrument GRU."""
 
 from copy import deepcopy
+from pathlib import Path
+from typing import Self
 
 import numpy as np
+import pandas as pd
 import torch
 from qlib.contrib.model.pytorch_gru_ts import GRU as QlibGRU
+from qlib.data.dataset import TSDataSampler, TSDatasetH
 
 from quantlab.utils import daily_indices
 from .losses import SoftRankICLoss
@@ -13,19 +17,81 @@ from .losses import SoftRankICLoss
 class GRU(QlibGRU):
     """Use batch_size only at inference. Shuffle dates, never stocks across dates."""
 
-    def __init__(self, loss="sigmoid", temperature=0.1, **kwargs):
+    def __init__(
+        self,
+        loss: str = "sigmoid",
+        temperature: float = 0.1,
+        **kwargs: object
+    ) -> None:
+        """初始化按交易日截面训练的 GRU，两个惩罚系数均为零时沿用原损失.
+
+        Parameters
+        ----------
+        loss : {"sigmoid", "neural_sort", "mse"}
+            基础损失，暴露惩罚只支持前两种排序损失。
+        temperature : float
+            软排名的有限正温度，越小越接近离散排名。
+        **kwargs : dict
+            传给 Qlib GRU 的网络结构、设备、优化器及训练参数。
+
+        Returns
+        -------
+        None
+            初始化模型、优化器和损失配置。
+        """
         super().__init__(loss=loss, **kwargs)
         if self.n_epochs < 1:
             raise ValueError("n_epochs must be positive")
         self.criterion = torch.nn.MSELoss() if loss == "mse" else SoftRankICLoss(loss, temperature)
 
-    def loss_fn(self, pred, label, weight=None):
+    def loss_fn(
+        self,
+        pred: torch.Tensor,
+        label: torch.Tensor,
+        weight: None = None,
+    ) -> torch.Tensor:
+        """调用当前训练窗口对应的损失函数.
+
+        Parameters
+        ----------
+        pred : torch.Tensor
+            单日股票预测分数，每只股票一个值。
+        label : torch.Tensor
+            与预测逐项对应的单日收益标签。
+        weight : None
+            保留的兼容参数，不支持样本加权。
+
+        Returns
+        -------
+        loss : torch.Tensor
+            当前截面的标量损失。
+        """
         if weight is not None:
             raise ValueError("Weighted ranks are not supported")
         return self.criterion(pred, label)
 
-    def _epoch(self, sampler, groups, training):
-        # 设置 PyTorch 模型模式：True 为训练模式，False 为评估模式。
+    def _epoch(
+        self,
+        sampler: TSDataSampler,
+        groups: list[np.ndarray],
+        training: bool
+    ) -> float:
+        """遍历一轮每日截面，训练时打乱日期并更新模型，验证时关闭梯度.
+
+        Parameters
+        ----------
+        sampler : TSDataSampler
+            按位置读取时序窗口的采样器，最后一列为标签。
+        groups : list of np.ndarray
+            按交易日升序排列的采样器行号。
+        training : bool
+            是否执行反向传播和参数更新。
+
+        Returns
+        -------
+        score : float
+            有效交易日的平均得分。排序任务为 1 减平均损失，均方误差任务为负平均损失。
+        """
         self.GRU_model.train(training)
         # 训练时随机打乱日期组的顺序；验证时按原顺序遍历。
         order = np.random.permutation(len(groups)) if training else range(len(groups))
@@ -62,11 +128,29 @@ class GRU(QlibGRU):
 
     def fit(
         self,
-        dataset,
-        evals_result=None,
-        save_path=None,
-        reweighter=None,
-    ):
+        dataset: TSDatasetH,
+        evals_result: dict | None = None,
+        save_path: str | Path | None = None,
+        reweighter: None = None,
+    ) -> Self:
+        """按日训练和验证 GRU，按验证得分早停并恢复最佳模型参数.
+
+        Parameters
+        ----------
+        dataset : TSDatasetH
+            包含 train 和 valid 分段的 Qlib 时序数据集。
+        evals_result : dict or None
+            提供时原地写入每轮训练与验证得分。
+        save_path : str, Path or None
+            指定时将最佳网络参数写入该文件。
+        reweighter : None
+            保留的兼容参数，当前不支持重新加权。
+
+        Returns
+        -------
+        self : GRU
+            已恢复最佳验证轮次参数的当前模型。
+        """
         if reweighter is not None:
             raise ValueError("GRU does not support reweighting")
         self.fitted = False

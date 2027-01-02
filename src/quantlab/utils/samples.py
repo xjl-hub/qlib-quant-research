@@ -1,14 +1,28 @@
 """Shared utilities for QuantLab research workflows."""
 
+import numpy as np
 import pandas as pd
 from qlib.data import D
 
 
-def build_sample_index(instruments, start, end) -> pd.MultiIndex:
-    """Return sorted, unique (datetime, instrument) keys for the inclusive trading range.
+def build_sample_index(
+    instruments: str | dict | list[str] | None, start: str | pd.Timestamp | None, end: str | pd.Timestamp | None
+) -> pd.MultiIndex:
+    """构建指定交易区间内的股票样本索引.
 
-    Named and configured universes respect historical membership. Explicit symbols
-    are included on every trading day.
+    Parameters
+    ----------
+    instruments : str, dict, list of str or None
+        股票池名称或配置按历史成分取样，代码列表覆盖全部交易日，None 表示全市场。
+    start : str, pd.Timestamp or None
+        起始日期（含），None 表示从日历起点开始。
+    end : str, pd.Timestamp or None
+        结束日期（含），None 表示截至日历末尾。
+
+    Returns
+    -------
+    index : pd.MultiIndex
+        按日期和股票代码排序的唯一键，层名为 datetime 和 instrument。
     """
     days = pd.DatetimeIndex(D.calendar(start_time=start, end_time=end))
     if days.empty:
@@ -37,8 +51,19 @@ def build_sample_index(instruments, start, end) -> pd.MultiIndex:
     return index.set_names(["datetime", "instrument"])
 
 
-def daily_indices(index):
-    """Collect actual row positions even for instrument-major TSDataSampler indices."""
+def daily_indices(index: pd.MultiIndex) -> list[np.ndarray]:
+    """按交易日分组，保留每只股票在原采样器中的位置.
+
+    Parameters
+    ----------
+    index : pd.MultiIndex
+        采样器的日期与股票索引，层名为 datetime 和 instrument，行顺序与样本一致。
+
+    Returns
+    -------
+    groups : list of np.ndarray
+        按日期升序排列的整数位置数组，同日样本无需连续存储。
+    """
     dates = index.get_level_values("datetime")
-    groups = index.to_frame(index=False).groupby(dates, sort=True).indices
+    groups = pd.Series(dates).groupby(dates, sort=True).indices
     return list(groups.values())
