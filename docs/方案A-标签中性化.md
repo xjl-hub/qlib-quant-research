@@ -81,7 +81,7 @@ style_factors = [
 
 ## 4. 数据处理流程
 
-使用当前 `FactorDataHandler` 的 `PTYPE_I` 独立处理模式，复用已有 `Neutralize` 处理器。
+使用当前 `FactorDataHandler` 的 `PTYPE_I` 独立处理模式，复用已有 `Neutralize` 处理器。两者均通过 `industry_factors="sw_l1"` 指定申万一级行业。
 
 ```text
 Raw
@@ -112,7 +112,7 @@ shared_processors=[
     InfToNaN(fields_group="feature"),
     MADWinsorize(fields_group="feature", n=mad_n),
     CSMedianFill(fields_group="feature"),
-    Neutralize(fields_group="feature", industry="sw_l1", style_factors=["size"]),
+    Neutralize(fields_group="feature", industry_factors="sw_l1", style_factors=["size"]),
     CSZScoreNorm(fields_group="feature"),
     Fillna(fields_group="feature", fill_value=0),
 ]
@@ -122,7 +122,7 @@ learn_processors=[
 
     Neutralize(
         fields_group="label",
-        industry="sw_l1",
+        industry_factors="sw_l1",
         style_factors=style_factors,
     ),
 
