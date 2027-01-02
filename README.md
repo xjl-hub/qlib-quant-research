@@ -88,7 +88,8 @@ python scripts/run_experiment.py --config configs/experiments/icir_weight.yaml
 | --- | --- | --- |
 | ICIR 加权 | [查看因子方向与权重](notebooks/01_icir_weight.ipynb) | [icir_weight.yaml](configs/experiments/icir_weight.yaml) |
 | LightGBM | [查看训练指标与特征增益](notebooks/02_lightgbm.ipynb) | [lightgbm.yaml](configs/experiments/lightgbm.yaml) |
-| GRU | [查看时序预测](notebooks/03_gru.ipynb) | [gru.yaml](configs/experiments/gru.yaml) |
+| GRU（Rank IC） | [查看时序预测](notebooks/03_gru_rankic.ipynb) | — |
+| 截面 GRU（Rank IC） | [查看截面训练](notebooks/03_gru_csbatch_rankic.ipynb) | — |
 
 **交互式研究**使用 `qlib` 内核。首次配置时，在已激活的环境中运行以下命令，然后在 Jupyter 或 VS Code 中选择 `qlib`。Notebook 独立设置参数，修改 YAML 不会改变示例。
 
